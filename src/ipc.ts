@@ -105,6 +105,8 @@ export type UpscaleSettings = {
   denoise: number;
 };
 
+export type UpdateInfo = { current: string; latest: string; newer: boolean; url: string };
+
 export type UpscalerStatus = { installed: boolean; available: boolean; gpus: string[]; reason: string | null };
 
 export type ConvertSettings = {
@@ -202,6 +204,8 @@ export const ipc = {
   upscalerStatus: () => invoke<UpscalerStatus>("upscaler_status"),
   /** Paths for what the clipboard holds: copied files, or a copied picture saved as a PNG. */
   pasteClipboard: () => invoke<string[]>("paste_clipboard"),
+  /** The app's only network call; made only when the user allows it. */
+  checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
   expandPaths: (paths: string[]) => invoke<string[]>("expand_paths", { paths }),
   inspect: (path: string) => invoke<Inspection>("inspect", { path }),
   plan: (paths: string[], settings: ConvertSettings) =>

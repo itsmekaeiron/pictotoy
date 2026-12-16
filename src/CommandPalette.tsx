@@ -142,6 +142,9 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
     for (const edge of [1080, 2048, 3840])
       if (settings.maxEdge !== edge)
         add("Settings", `size-${edge}`, `Limit size to ${edge} px`, () => set({ maxEdge: edge }), { keywords: "resize shrink downscale long edge" });
+    add("Help", "about", "About Pictotoy", () => s.setAboutOpen(true), { keywords: "version info" });
+    add("Help", "licenses", "Third-party licenses", () => s.setAboutOpen(true), { keywords: "open source notices credits legal" });
+    add("Help", "update", "Check for updates", () => void s.checkForUpdate(), { keywords: "new version upgrade" });
     add("Settings", "output-folder", "Choose output folder…", chooseOutputFolder, { keywords: "save destination" });
     if (s.output.dir) add("Settings", "output-next", "Save next to the originals", () => s.updateOutput({ dir: null }), { keywords: "save destination" });
     return list;

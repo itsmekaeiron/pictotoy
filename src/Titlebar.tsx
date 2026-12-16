@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { Copy, Layers2, Minus, Command, ShieldCheck, Square, X } from "lucide-react";
+import { Command, Copy, Info, Layers2, Minus, ShieldCheck, Square, X } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
 import { useWorkspaceStore } from "./store";
 
@@ -52,6 +52,16 @@ export function Titlebar({ platform }: { platform: Platform }) {
           <ShieldCheck size={14} aria-hidden="true" />
           Offline
         </span>
+        <Hint label="About Pictotoy, updates and licenses">
+          <button
+            className="icon-button"
+            type="button"
+            aria-label="About Pictotoy, updates and licenses"
+            onClick={() => useWorkspaceStore.getState().setAboutOpen(true)}
+          >
+            <Info size={16} aria-hidden="true" />
+          </button>
+        </Hint>
         <Hint label={`All commands (${platform === "macos" ? "⌘" : "Ctrl+"}K)`}>
           <button
             className="icon-button"

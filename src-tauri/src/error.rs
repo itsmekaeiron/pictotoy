@@ -37,6 +37,9 @@ pub enum Error {
     /// Reading the clipboard failed; the text is written for the user.
     #[error("clipboard: {0}")]
     Clipboard(String),
+    /// The update check failed; the text is written for the user.
+    #[error("update check: {0}")]
+    Update(String),
     #[error("cancelled")]
     Cancelled,
     #[error("the view is no longer in memory")]
@@ -71,6 +74,7 @@ impl Error {
             Self::Color(_) => "color",
             Self::Upscale(_) => "upscale",
             Self::Clipboard(_) => "clipboard",
+            Self::Update(_) => "update",
             Self::Cancelled => "cancelled",
             Self::ViewExpired => "viewExpired",
             Self::Internal(_) => "internal",
@@ -112,7 +116,7 @@ impl Error {
                 }
                 s
             }
-            Self::Clipboard(why) => why.clone(),
+            Self::Clipboard(why) | Self::Update(why) => why.clone(),
             Self::Cancelled => "Cancelled.".into(),
             Self::ViewExpired => "The preview needs to be reloaded.".into(),
             Self::Internal(_) => "Something went wrong inside Pictotoy.".into(),

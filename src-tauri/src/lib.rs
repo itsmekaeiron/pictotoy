@@ -9,6 +9,7 @@ pub mod pipeline;
 pub mod preview;
 pub mod registry;
 pub mod resize;
+pub mod update;
 pub mod upscale;
 pub mod viewer;
 
@@ -47,6 +48,7 @@ pub fn run() {
             commands::view_tile,
             commands::upscaler_status,
             commands::paste_clipboard,
+            commands::check_for_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

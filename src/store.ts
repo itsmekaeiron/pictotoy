@@ -1,9 +1,11 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { create } from "zustand";
 import {
   ipc,
   toUiError,
   type ConvertReport,
   type ConvertSettings,
+  type UpdateInfo,
   type UpscalerStatus,
   type FormatEntry,
   type FormatId,
@@ -68,10 +70,17 @@ type WorkspaceStore = {
   paletteOpen: boolean;
   customPresets: Preset[];
   /** A short message for the status toast. */
-  notice: { id: number; message: string } | null;
+  notice: { id: number; message: string; action?: { label: string; run: () => void } } | null;
+  aboutOpen: boolean;
+  /** Check for updates once a day (off unless the user turns it on). */
+  autoUpdateCheck: boolean;
+  update: { checking: boolean; info?: UpdateInfo; error?: string; checkedAt?: number };
+  setAboutOpen: (open: boolean) => void;
+  setAutoUpdateCheck: (on: boolean) => void;
+  checkForUpdate: (quiet?: boolean) => Promise<void>;
   setCompare: (compare: boolean | ((current: boolean) => boolean)) => void;
   setPaletteOpen: (open: boolean) => void;
-  notify: (message: string) => void;
+  notify: (message: string, action?: { label: string; run: () => void }) => void;
   /** Replace all settings at once (presets). */
   applySettings: (settings: ConvertSettings) => void;
   savePreset: (name: string) => string;
@@ -119,6 +128,23 @@ export const isRunnable = (item: QueueItem) =>
 export const isPending = (item: QueueItem) => isRunnable(item) && item.status !== "done" && item.status !== "skipped";
 
 const THUMB_EDGE = 96;
+const UPDATE_INTERVAL = 24 * 60 * 60 * 1000;
+const UPDATE_KEY = "pictotoy.updates.v1";
+
+type UpdatePrefs = { auto: boolean; checkedAt?: number };
+
+function readUpdatePrefs(): UpdatePrefs {
+  try {
+    const prefs = JSON.parse(localStorage.getItem(UPDATE_KEY) ?? "{}");
+    return { auto: prefs.auto === true, checkedAt: typeof prefs.checkedAt === "number" ? prefs.checkedAt : undefined };
+  } catch {
+    return { auto: false };
+  }
+}
+
+function writeUpdatePrefs(prefs: UpdatePrefs) {
+  localStorage.setItem(UPDATE_KEY, JSON.stringify(prefs));
+}
 const HISTORY_LIMIT = 50;
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
@@ -272,18 +298,49 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     paletteOpen: false,
     customPresets: loadCustomPresets(),
     notice: null,
+    aboutOpen: false,
+    autoUpdateCheck: readUpdatePrefs().auto,
+    update: { checking: false, checkedAt: readUpdatePrefs().checkedAt },
+
+    setAboutOpen: (aboutOpen) => set({ aboutOpen }),
+
+    setAutoUpdateCheck: (auto) => {
+      set({ autoUpdateCheck: auto });
+      writeUpdatePrefs({ ...readUpdatePrefs(), auto });
+    },
+
+    checkForUpdate: async (quiet = false) => {
+      if (get().update.checking) return;
+      set((state) => ({ update: { ...state.update, checking: true, error: undefined } }));
+      try {
+        const info = await ipc.checkForUpdate();
+        const checkedAt = Date.now();
+        writeUpdatePrefs({ ...readUpdatePrefs(), checkedAt });
+        set({ update: { checking: false, info, checkedAt } });
+        if (info.newer)
+          get().notify(`Pictotoy ${info.latest} is available.`, { label: "Download", run: () => void openUrl(info.url) });
+        else if (!quiet) get().notify("Pictotoy is up to date.");
+      } catch (error) {
+        const message = toUiError(error).message;
+        set((state) => ({ update: { ...state.update, checking: false, error: message } }));
+        if (!quiet) get().notify(message);
+      }
+    },
 
     setCompare: (compare) =>
       set((state) => ({ compare: typeof compare === "function" ? compare(state.compare) : compare })),
 
     setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
 
-    notify: (message) => {
+    notify: (message, action) => {
       const id = Date.now();
-      set({ notice: { id, message } });
-      setTimeout(() => {
-        if (get().notice?.id === id) set({ notice: null });
-      }, 5000);
+      set({ notice: { id, message, action } });
+      setTimeout(
+        () => {
+          if (get().notice?.id === id) set({ notice: null });
+        },
+        action ? 12000 : 5000,
+      );
     },
 
     applySettings: (settings) => {
@@ -314,6 +371,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
     init: () => {
       void ipc.listFormats().then((formats) => set({ formats }));
+      // Only with the user's consent, and at most once a day.
+      const { auto, checkedAt } = readUpdatePrefs();
+      if (auto && Date.now() - (checkedAt ?? 0) > UPDATE_INTERVAL) void get().checkForUpdate(true);
       void ipc
         .upscalerStatus()
         .then((upscaler) => set({ upscaler }))

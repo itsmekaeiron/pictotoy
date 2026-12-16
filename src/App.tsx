@@ -47,6 +47,7 @@ import {
   type ViewInfo,
   type Warning,
 } from "./ipc";
+import { AboutDialog } from "./AboutDialog";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { springs, useSpring } from "./motion";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
@@ -191,6 +192,7 @@ function App() {
               chooseOutputFolder={() => void chooseOutputFolder()}
               mod={MOD}
             />
+            <AboutDialog />
             <Toast />
           </section>
         ) : (
@@ -221,7 +223,19 @@ function Toast() {
             exit={{ opacity: 0, y: 8 }}
             transition={snappy}
           >
-            {notice.message}
+            <span>{notice.message}</span>
+            {notice.action && (
+              <button
+                type="button"
+                className="toast-action"
+                onClick={() => {
+                  notice.action!.run();
+                  useWorkspaceStore.setState({ notice: null });
+                }}
+              >
+                {notice.action.label}
+              </button>
+            )}
           </motion.div>
         )}
       </AnimatePresence>

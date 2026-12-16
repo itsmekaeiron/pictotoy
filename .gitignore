@@ -26,3 +26,6 @@ dist-ssr
 # Rust / Tauri
 src-tauri/target
 src-tauri/gen/schemas
+
+# Natives staged by build.rs for the installers
+src-tauri/natives

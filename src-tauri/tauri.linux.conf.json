@@ -11,5 +11,11 @@
         "decorations": false
       }
     ]
+  },
+  "bundle": {
+    "targets": [
+      "appimage",
+      "deb"
+    ]
   }
 }

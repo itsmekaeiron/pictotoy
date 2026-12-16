@@ -1,0 +1,6 @@
+msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll and vcomp140.dll are part of the Microsoft
+Visual C++ Redistributable, Copyright (c) Microsoft Corporation. They are distributed with this
+application as "Distributable Code" under the Microsoft Software License Terms for Microsoft
+Visual Studio, which allow them to be copied into an application's folder and distributed with
+it. They are provided by Microsoft "as is". See
+https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files

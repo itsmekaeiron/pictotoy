@@ -253,6 +253,13 @@ pub async fn paste_clipboard(app: AppHandle) -> Result<Vec<PathBuf>> {
     blocking(move || crate::clipboard::paste(&folder)).await
 }
 
+/// Ask GitHub for the latest release. Only called when the user allows update checks.
+#[tauri::command]
+pub async fn check_for_update(app: AppHandle) -> Result<crate::update::UpdateInfo> {
+    let current = app.package_info().version.to_string();
+    blocking(move || crate::update::check(&current)).await
+}
+
 /// Whether AI upscaling can run here, and on which GPU. Waits for the start-up probe.
 #[tauri::command]
 pub async fn upscaler_status() -> Result<crate::upscale::UpscalerStatus> {

@@ -37,6 +37,13 @@ Lossless, Social, iPhone → Windows, Print, plus your own), a size limit (long 
 linear light), a command palette, right-click menus, clipboard paste, and a keyboard,
 reduced-motion and contrast pass. See [Keyboard and commands](#keyboard-and-commands).
 
+**Phase 8 — packaging (done on Windows).** NSIS and MSI installers that carry every native
+library, the Visual C++ runtime, PDFium and the AI upscaler. They also install
+THIRD_PARTY_NOTICES.txt. An About screen lists all third-party software with full license
+texts. It also holds the update check, which is off by default. macOS (DMG) and Linux
+(AppImage, deb) targets are configured but not yet built or tested. See
+[Installers](#installers) and [Updates and network use](#updates-and-network-use).
+
 ## Keyboard and commands
 
 | Keys | Does |
@@ -293,8 +300,10 @@ setx UPSCALER_DIR C:\dev\realesrgan
 
 `src-tauri/build.rs` compiles the small C shims in `src-tauri/native` against the vcpkg
 headers and copies the DLLs (libheif, libjxl, LibRaw and their dependencies, plus
-`pdfium.dll`) next to the built executable. It also copies the upscaler into
-`upscaler/` there. Without `UPSCALER_DIR`, AI upscaling shows as not installed; Lanczos3 still
+`pdfium.dll`) next to the built executable. The vcpkg libraries link the dynamic Visual C++
+runtime, so it also copies `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` from
+the newest Visual Studio redist folder (or from `VCREDIST_DIR`). It copies the upscaler into
+`upscaler/` there. Everything is also staged in `src-tauri/natives/` for the installers. Without `UPSCALER_DIR`, AI upscaling shows as not installed; Lanczos3 still
 works.
 
 ### macOS
@@ -303,8 +312,8 @@ works.
 brew install libheif jpeg-xl libraw
 ```
 
-Homebrew's libheif is built with x265. That's fine for local development, but release builds
-(Phase 8) must bundle a libheif built without x265, as on Windows.
+Homebrew's libheif is built with x265. That's fine for local development, but a release build
+must bundle a libheif built without x265, as on Windows.
 
 ### Linux (Debian/Ubuntu)
 
@@ -324,6 +333,52 @@ npm run tauri dev        # desktop app
 npm run build            # type-check + build the frontend
 cd src-tauri && cargo test
 ```
+
+### Installers
+
+```sh
+npm run tauri build      # Windows: NSIS (.exe) and MSI in src-tauri/target/release/bundle/
+```
+
+With `VCPKG_ROOT`, `PDFIUM_DIR` and `UPSCALER_DIR` set as above, the release build:
+
+- regenerates the third-party notices (`npm run licenses`, below);
+- builds the frontend and the release binary;
+- packs the binary, `natives/` (codec DLLs, Visual C++ runtime, PDFium, `upscaler/`) and
+  THIRD_PARTY_NOTICES.txt into both installers.
+
+The NSIS installer installs for the current user and needs no administrator rights. The MSI
+installs per machine. Installing a newer version over an older one upgrades it in place. On
+first use, the Tauri CLI downloads NSIS and WiX into its cache.
+
+On a Mac, `npm run tauri build -- --target universal-apple-darwin` builds a universal app and
+DMG. On Linux, `npm run tauri build` builds an AppImage and a .deb. Neither has been built
+yet, and their native libraries aren't bundled yet (see Known limitations).
+
+`npm run licenses` (`scripts/licenses.mjs`) rebuilds the notices from what actually ships:
+
+- the Rust crates linked into the app for the target platform (normal dependencies only);
+- the npm packages bundled into the UI;
+- the vcpkg libraries and PDFium, from their own copyright files;
+- the upscaler, ncnn and the models;
+- the Visual C++ runtime.
+
+It writes `src-tauri/licenses/THIRD_PARTY_NOTICES.txt` and `src/generated/licenses.json` (the
+About screen). It fails if any component is GPL-only.
+
+## Updates and network use
+
+Pictotoy makes no network calls except one, and only if you allow it: the update check. It is
+off by default. You can turn on "Check for updates once a day" or press "Check now" in About
+(the ⓘ button in the titlebar, or "Check for updates" in Ctrl+K).
+
+The check asks the GitHub API for this repository's latest release, using the operating
+system's own TLS. It sends a generic User-Agent and nothing about you or your files. If a newer
+version exists, a "Download" link opens the release page; installing it upgrades the app in
+place. Nothing downloads or installs on its own.
+
+The Windows installer may download Microsoft's WebView2 runtime during setup, if the system
+lacks it. Windows 11 and up-to-date Windows 10 already include it.
 
 **What `cargo test` checks:**
 - Every synthetic source layout goes through every writable target: 8/16-bit, gray, alpha
@@ -379,6 +434,11 @@ and camera metadata (CC0 samples from [raw.pixls.us](https://raw.pixls.us) work 
 - Animations aren't upscaled when the target keeps them animated.
 - The compare view holds the whole upscaled result in memory. For very large results (4× of a
   24 MP photo is 384 MP), opening it takes time and memory.
+- The installers aren't code-signed yet, so Windows SmartScreen warns before the first run
+  ("More info" → "Run anyway").
+- macOS and Linux packaging is configured but untested. The libheif/libjxl/LibRaw dylibs and .so
+  files, PDFium and the upscaler still need bundling on those platforms.
+- Updates are found, not installed: the download link opens the release page.
 - A pasted picture arrives as 8-bit sRGB (the clipboard carries no profile or depth); paste
   the file itself to keep everything.
 - JPEG XL DNGs: opcode lists (lens corrections) and ProfileHueSatMap/LookTable are not applied.
@@ -393,6 +453,8 @@ src/                     React UI
   Titlebar.tsx           custom titlebar (macOS overlay traffic lights; drawn caption buttons elsewhere)
   App.tsx                queue · canvas · inspector, context menus
   CommandPalette.tsx     Ctrl+K palette and the commands it offers
+  AboutDialog.tsx        version, update check, third-party licenses
+  generated/licenses.json  notices for the About screen (npm run licenses)
   presets.ts             built-in presets, custom presets in local storage
   store.ts               Zustand queue state; inspection, planning and conversion
   ipc.ts                 typed wrappers for the Rust commands
@@ -407,6 +469,10 @@ src-tauri/src/
   upscale.rs             Real-ESRGAN sidecar, GPU probe, tiling and seamless blending, Lanczos3
                          upscale, fit to a long edge
   clipboard.rs           paste: copied files or a copied picture
+  update.rs              the optional update check
+src-tauri/licenses/      THIRD_PARTY_NOTICES.txt and license texts not shipped by the sources
+src-tauri/natives/       (generated) everything installed beside the executable
+scripts/licenses.mjs     third-party notices generator
 src-tauri/native/        C shims for libjxl and LibRaw
   metadata/              EXIF/XMP parsing, orientation, GPS stripping, EXIF writer (raws)
   color.rs               lcms2: CICP→ICC, gray→RGB profiles, profile descriptions
@@ -432,8 +498,14 @@ src-tauri/native/        C shims for libjxl and LibRaw
   (BSD-3-Clause) with highway (Apache-2.0) and brotli (MIT), LibRaw (CDDL-1.0) with jasper
   (JasPer 2.0), libjpeg-turbo (IJG/BSD-3) and zlib, Little CMS (MIT), PDFium
   (BSD-3/Apache-2.0); all dynamically linked or loaded.
-- **Upscaler (separate process):** Real-ESRGAN ncnn-vulkan and the realesrgan-x4plus /
+- **Upscaler (separate process):** Real-ESRGAN ncnn-vulkan (MIT) and the realesrgan-x4plus /
   realesrgan-x4plus-anime models (BSD-3-Clause), built on ncnn (BSD-3-Clause). On Windows its
-  OpenMP runtime `vcomp140.dll` comes under the Microsoft Visual C++ redistributable terms. The
+  OpenMP runtime `vcomp140.dll` comes under the Microsoft Visual C++ redistributable terms.
+- **Runtime (Windows):** `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`, shipped
+  app-local as Visual Studio "Distributable Code".
+- **Update check:** ureq (MIT/Apache-2.0) over native-tls (MIT/Apache-2.0).
+
+The full list, with every license text, is in the app (About → Third-party software) and in
+`THIRD_PARTY_NOTICES.txt`, installed with the app. The
   debug `vcomp140d.dll` in the same zip is not redistributable and is not used. Only models
   that allow redistribution are shipped; no non-commercial models.

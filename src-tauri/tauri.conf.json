@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run licenses && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -27,12 +27,18 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Photography",
+    "shortDescription": "Offline image converter and AI upscaler",
+    "longDescription": "Convert images between formats without losing detail, and upscale them with Real-ESRGAN or Lanczos3. Everything runs on this computer.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "licenses/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+    }
   }
 }
