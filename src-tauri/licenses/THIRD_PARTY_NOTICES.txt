@@ -421,6 +421,30 @@ followed by the license texts.
   Runs as a separate program.
 
 ==============================================================================
+Source code of the LGPL and CDDL components
+==============================================================================
+
+libheif and libde265 (LGPL-3.0-or-later) and LibRaw (CDDL-1.0) are shipped as separate
+libraries (DLLs) that Pictotoy loads at run time. You may replace them with your own builds
+of a compatible version. Their complete source code is the upstream release below with the
+vcpkg build patches applied:
+
+libde265 1.1.3
+  strukturag/libde265 v1.1.3: https://github.com/strukturag/libde265/archive/refs/tags/v1.1.3.tar.gz
+  vcpkg build patches: https://github.com/microsoft/vcpkg/tree/435904cae8cfb583bc374d3854798d4e03e4e81b/ports/libde265
+
+libheif 1.23.7
+  strukturag/libheif v1.23.7: https://github.com/strukturag/libheif/archive/refs/tags/v1.23.7.tar.gz
+  vcpkg build patches: https://github.com/microsoft/vcpkg/tree/435904cae8cfb583bc374d3854798d4e03e4e81b/ports/libheif
+
+libraw 0.22.3
+  LibRaw/LibRaw 0.22.3: https://github.com/LibRaw/LibRaw/archive/refs/tags/0.22.3.tar.gz
+  LibRaw/LibRaw-cmake eb98e4325aef2ce85d2eb031c2ff18640ca616d3: https://github.com/LibRaw/LibRaw-cmake/archive/eb98e4325aef2ce85d2eb031c2ff18640ca616d3.tar.gz
+  vcpkg build patches: https://github.com/microsoft/vcpkg/tree/435904cae8cfb583bc374d3854798d4e03e4e81b/ports/libraw
+
+Pictotoy's own source code is under the MIT License; see LICENSE.txt.
+
+==============================================================================
 Used by: aom 3.15.3
 ==============================================================================
 

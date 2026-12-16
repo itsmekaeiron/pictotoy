@@ -26,6 +26,8 @@
   },
   "bundle": {
     "active": true,
+    "license": "MIT",
+    "copyright": "Copyright (c) 2026 Kaei",
     "targets": "all",
     "category": "Photography",
     "shortDescription": "Offline image converter and AI upscaler",
@@ -38,7 +40,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "licenses/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+      "licenses/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+      "../LICENSE": "LICENSE.txt"
     }
   }
 }

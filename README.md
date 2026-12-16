@@ -3,6 +3,8 @@
 Offline desktop image converter and AI upscaler for Windows, macOS and Linux, built with Tauri 2
 (Rust) and React + TypeScript. No accounts, no network calls, no telemetry.
 
+Free and open source under the [MIT License](LICENSE).
+
 ## Status
 
 **Phase 1 — app shell (done).** Tauri 2 + React/TS + Vite + Tailwind scaffold, design tokens,
@@ -271,8 +273,9 @@ the suggested lossless/HDR alternative and is written by libheif with **aom** (B
 - PDFium (BSD-3/Apache-2.0) is loaded at runtime from the
   [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) build. Without it, PDF reading
   is unavailable; PDF writing doesn't need it.
-- The installers (Phase 8) will ship the DLLs with their license notices and a pointer to the
-  sources.
+- The installers ship these as separate DLLs, so users can replace them, together with their
+  license texts and links to their exact source code: the upstream release plus vcpkg's build
+  patches (see [Source code of LGPL and CDDL libraries](#source-code-of-lgpl-and-cddl-libraries)).
 
 The native libraries are default cargo features: `libheif`, `libjxl` (JPEG XL writing) and
 `libraw` (camera raws). With `--no-default-features` the app reads HEIC through the OS codecs
@@ -364,7 +367,10 @@ yet, and their native libraries aren't bundled yet (see Known limitations).
 - the Visual C++ runtime.
 
 It writes `src-tauri/licenses/THIRD_PARTY_NOTICES.txt` and `src/generated/licenses.json` (the
-About screen). It fails if any component is GPL-only.
+About screen). It fails if any component is GPL-only. For libheif, libde265 and LibRaw it also
+records the exact source archives and the vcpkg commit that built them (below).
+
+The installers also install Pictotoy's own `LICENSE` as LICENSE.txt.
 
 ## Updates and network use
 
@@ -473,6 +479,7 @@ src-tauri/src/
 src-tauri/licenses/      THIRD_PARTY_NOTICES.txt and license texts not shipped by the sources
 src-tauri/natives/       (generated) everything installed beside the executable
 scripts/licenses.mjs     third-party notices generator
+LICENSE                  MIT License for Pictotoy itself
 src-tauri/native/        C shims for libjxl and LibRaw
   metadata/              EXIF/XMP parsing, orientation, GPS stripping, EXIF writer (raws)
   color.rs               lcms2: CICP→ICC, gray→RGB profiles, profile descriptions
@@ -506,6 +513,26 @@ src-tauri/native/        C shims for libjxl and LibRaw
 - **Update check:** ureq (MIT/Apache-2.0) over native-tls (MIT/Apache-2.0).
 
 The full list, with every license text, is in the app (About → Third-party software) and in
-`THIRD_PARTY_NOTICES.txt`, installed with the app. The
-  debug `vcomp140d.dll` in the same zip is not redistributable and is not used. Only models
-  that allow redistribution are shipped; no non-commercial models.
+`THIRD_PARTY_NOTICES.txt`, installed with the app. The upscaler release zip also contains a
+debug `vcomp140d.dll`; it is not redistributable and is never shipped. Only models that allow
+redistribution are shipped; no non-commercial models.
+
+### Source code of LGPL and CDDL libraries
+
+libheif and libde265 (LGPL-3.0) and LibRaw (CDDL-1.0) require that anyone who receives the
+binaries can get their complete source code. THIRD_PARTY_NOTICES.txt and the About screen link
+to it for each build:
+
+- the upstream release archive (for example `strukturag/libheif` tag `v1.23.7`);
+- the vcpkg port at the exact vcpkg commit used, which holds the build patches.
+
+When publishing a GitHub Release, also attach those archives so the source stays available
+from the same place as the installers. vcpkg keeps them in `$VCPKG_ROOT/downloads`
+(`strukturag-libheif-v*.tar.gz`, `strukturag-libde265-v*.tar.gz`, `LibRaw-LibRaw-*.tar.gz`,
+`LibRaw-LibRaw-cmake-*.tar.gz`); add the three port folders from `$VCPKG_ROOT/ports` for the
+patches.
+
+## License
+
+Pictotoy is released under the [MIT License](LICENSE), Copyright (c) 2026 Kaei. Third-party
+components keep their own licenses, listed above and in THIRD_PARTY_NOTICES.txt.

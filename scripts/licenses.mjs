@@ -20,7 +20,7 @@ const target =
     : { win32: "x86_64-pc-windows-msvc", darwin: "aarch64-apple-darwin", linux: "x86_64-unknown-linux-gnu" }[process.platform];
 const windows = target.includes("windows");
 
-/** @type {{ name: string, version: string, license: string, kind: string, url?: string, note?: string, texts: string[] }[]} */
+/** @type {{ name: string, version: string, license: string, kind: string, url?: string, note?: string, sources?: { label: string, url: string }[], texts: string[] }[]} */
 const components = [];
 const read = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n").trim();
 const LICENSE_FILE = /^(licen[cs]e|copying|notice|patents|unlicense)([-_.].*)?$/i;
@@ -135,9 +135,29 @@ const natives = [
   ["zlib", "Zlib", "https://zlib.net"],
 ];
 if (!vcpkgRoot) throw new Error("set VCPKG_ROOT");
+// Copyleft libraries (LGPL, CDDL) must say where their exact source is: the upstream archives the
+// vcpkg port downloads, plus the port's build patches at the vcpkg commit that built them.
+const COPYLEFT = new Set(["libheif", "libde265", "libraw"]);
+let vcpkgCommit = "";
+try {
+  vcpkgCommit = execFileSync("git", ["-C", vcpkgRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+} catch {}
+function portSources(port, version) {
+  const portfile = read(join(vcpkgRoot, "ports", port, "portfile.cmake"));
+  const sources = [];
+  for (const m of portfile.matchAll(/REPO\s+(\S+)\s+REF\s+"?([^"\s]+)"?/g)) {
+    const ref = m[2].replace("${VERSION}", version);
+    sources.push({ label: `${m[1]} ${ref}`, url: `https://github.com/${m[1]}/archive/${/^[0-9a-f]{40}$/.test(ref) ? ref : `refs/tags/${ref}`}.tar.gz` });
+  }
+  if (!sources.length) throw new Error(`no source archive found in the ${port} port`);
+  if (vcpkgCommit) sources.push({ label: "vcpkg build patches", url: `https://github.com/microsoft/vcpkg/tree/${vcpkgCommit}/ports/${port}` });
+  return sources;
+}
 for (const [port, license, url, note] of natives) {
   const file = join(vcpkgRoot, "installed", triplet, "share", port, "copyright");
-  components.push({ name: port, version: vcpkgVersion(port), license, kind: "Native library", url, note, texts: [read(file)] });
+  const version = vcpkgVersion(port);
+  const sources = COPYLEFT.has(port) ? portSources(port, version) : undefined;
+  components.push({ name: port, version, license, kind: "Native library", url, note, sources, texts: [read(file)] });
 }
 const pdfium = process.env.PDFIUM_DIR;
 if (!pdfium) throw new Error("set PDFIUM_DIR");
@@ -221,6 +241,18 @@ const txt = [
   "followed by the license texts.",
   "",
   ...out.map((c) => `- ${c.name} ${c.version} (${c.kind}): ${c.license}${c.url ? ` <${c.url}>` : ""}${c.note ? `\n  ${c.note}` : ""}`),
+  "",
+  rule,
+  "Source code of the LGPL and CDDL components",
+  rule,
+  "",
+  "libheif and libde265 (LGPL-3.0-or-later) and LibRaw (CDDL-1.0) are shipped as separate",
+  "libraries (DLLs) that Pictotoy loads at run time. You may replace them with your own builds",
+  "of a compatible version. Their complete source code is the upstream release below with the",
+  "vcpkg build patches applied:",
+  "",
+  ...out.filter((c) => c.sources).flatMap((c) => [`${c.name} ${c.version}`, ...c.sources.map((s) => `  ${s.label}: ${s.url}`), ""]),
+  "Pictotoy's own source code is under the MIT License; see LICENSE.txt.",
   "",
   ...texts.flatMap((text, i) => {
     const users = out.filter((c) => c.texts.includes(i)).map((c) => `${c.name} ${c.version}`.trim());

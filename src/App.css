@@ -1689,6 +1689,14 @@ kbd {
   white-space: nowrap;
 }
 
+.license-sources {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+
 .license-text {
   max-height: 280px;
   margin: var(--space-2) 0 0;

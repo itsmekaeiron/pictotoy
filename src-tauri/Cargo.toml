@@ -2,7 +2,7 @@
 name = "pictotoy"
 version = "0.1.0"
 description = "Offline desktop image converter and AI upscaler"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 edition = "2024"
 
 [lib]

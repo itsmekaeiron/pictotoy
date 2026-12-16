@@ -15,6 +15,7 @@ type Component = {
   kind: string;
   url?: string;
   note?: string;
+  sources?: { label: string; url: string }[];
   texts: number[];
 };
 type Licenses = { target: string; components: Component[]; texts: string[] };
@@ -57,6 +58,7 @@ function AboutBody() {
         <p id="about-description" className="about-copy">
           An offline image converter and AI upscaler. Your images are read and written on this computer and never uploaded.
         </p>
+        <p className="field-hint">Free and open source under the MIT License. Copyright © 2026 Kaei.</p>
         <UpdateSection />
         <LicenseSection />
       </div>
@@ -198,6 +200,17 @@ function LicenseSection() {
                           {c.url}
                           <ExternalLink size={13} aria-hidden="true" />
                         </button>
+                      )}
+                      {c.sources && (
+                        <div className="license-sources">
+                          <p className="field-hint">Complete source code (upstream release plus build patches):</p>
+                          {c.sources.map((s) => (
+                            <button key={s.url} type="button" className="text-button" onClick={() => void openUrl(s.url)}>
+                              {s.label}
+                              <ExternalLink size={13} aria-hidden="true" />
+                            </button>
+                          ))}
+                        </div>
                       )}
                       {c.texts.map((t) => (
                         <pre key={t} className="license-text" tabIndex={0} aria-label={`License text for ${c.name}`}>
