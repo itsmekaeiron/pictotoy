@@ -112,8 +112,12 @@ fn decoded(image: DynamicImage) -> Decoded {
             cmyk: false,
             decoder: "test",
             orientation: 1,
+            frames: 1,
+            pages: None,
+            rendered_dpi: None,
         },
         image,
+        frames: Vec::new(),
     }
 }
 
@@ -129,8 +133,9 @@ fn settings(format: FormatId, lossless: bool) -> ConvertSettings {
     }
 }
 
+/// Targets that carry the source's color profile (the others convert to sRGB; tested separately).
 fn writable() -> Vec<FormatId> {
-    [FormatId::Jpeg, FormatId::Png, FormatId::Webp, FormatId::Tiff, FormatId::Avif]
+    [FormatId::Jpeg, FormatId::Png, FormatId::Webp, FormatId::Tiff, FormatId::Avif, FormatId::Jxl, FormatId::Pdf]
         .into_iter()
         .filter(|&f| registry::availability(f).write)
         .collect()
@@ -154,9 +159,9 @@ fn lossless_round_trips_are_pixel_identical() {
                 continue;
             }
             let s = settings(format, true);
-            let (bytes, prepared, written) =
+            let pipeline::Encoded { bytes, prepared, meta: written, .. } =
                 pipeline::encode(&src, &s).unwrap_or_else(|e| panic!("{name}→{format}: {e}"));
-            let out = codecs::decode(&bytes).unwrap_or_else(|e| panic!("{name}→{format} decode: {e}"));
+            let out = pipeline::decode_output(&bytes, format).unwrap_or_else(|e| panic!("{name}→{format} decode: {e}"));
             let bits = pipeline::output_bit_depth(&src.info, format);
 
             if format == FormatId::Tiff && src.info.float {
@@ -179,8 +184,16 @@ fn lossless_round_trips_are_pixel_identical() {
             }
             // Alpha kept wherever the target can hold it.
             assert_eq!(out.info.alpha, src.info.alpha && spec.alpha, "{name}→{format}: alpha");
-            // Profile byte-identical to what was written.
-            assert_eq!(out.meta.icc, written.icc, "{name}→{format}: ICC");
+            // Profile byte-identical to what was written (JPEG XL may store an equivalent
+            // enumerated encoding instead, which renders identically).
+            if format == FormatId::Jxl {
+                assert!(
+                    color::equivalent(out.meta.icc.as_deref().unwrap(), written.icc.as_deref().unwrap()),
+                    "{name}→{format}: ICC"
+                );
+            } else {
+                assert_eq!(out.meta.icc, written.icc, "{name}→{format}: ICC");
+            }
             assert!(out.meta.icc.is_some(), "{name}→{format}: ICC lost");
         }
     }
@@ -223,8 +236,8 @@ fn lossy_round_trips_meet_psnr_floor() {
                 _ => 45.0,
             };
             let s = settings(format, false);
-            let (bytes, prepared, _) = pipeline::encode(&src, &s).unwrap();
-            let out = codecs::decode(&bytes).unwrap();
+            let pipeline::Encoded { bytes, prepared, .. } = pipeline::encode(&src, &s).unwrap();
+            let out = pipeline::decode_output(&bytes, format).unwrap();
             let (identical, psnr) = pipeline::compare(&prepared, &out.image, 8);
             let psnr = if identical { f64::INFINITY } else { psnr.unwrap() };
             eprintln!("{name}→{format} q{}: {psnr:.1} dB, {} bytes", s.quality, bytes.len());
@@ -239,8 +252,8 @@ fn metadata_survives_every_target() {
     for format in writable() {
         let spec = registry::spec(format);
         let s = settings(format, spec.default_lossless);
-        let (bytes, _, written) = pipeline::encode(&src, &s).unwrap();
-        let out = codecs::decode(&bytes).unwrap();
+        let pipeline::Encoded { bytes, meta: written, .. } = pipeline::encode(&src, &s).unwrap();
+        let out = pipeline::decode_output(&bytes, format).unwrap();
         assert_eq!(out.meta.icc, src.meta.icc, "{format}: ICC must be byte-identical");
         assert_eq!(out.meta.exif.is_some(), spec.metadata.exif, "{format}: EXIF");
         assert_eq!(out.meta.xmp.is_some(), spec.metadata.xmp, "{format}: XMP");
@@ -260,8 +273,8 @@ fn strip_gps_removes_location_from_exif_and_xmp() {
     for format in writable() {
         let mut s = settings(format, registry::spec(format).default_lossless);
         s.strip_gps = true;
-        let (bytes, _, _) = pipeline::encode(&src, &s).unwrap();
-        let out = codecs::decode(&bytes).unwrap();
+        let pipeline::Encoded { bytes, .. } = pipeline::encode(&src, &s).unwrap();
+        let out = pipeline::decode_output(&bytes, format).unwrap();
         let summary = out.meta.summary();
         assert!(!summary.gps, "{format}: GPS still present");
         if let Some(xmp) = &out.meta.xmp {
@@ -278,8 +291,8 @@ fn strip_metadata_keeps_the_profile() {
     for format in writable() {
         let mut s = settings(format, registry::spec(format).default_lossless);
         s.keep_metadata = false;
-        let (bytes, _, _) = pipeline::encode(&src, &s).unwrap();
-        let out = codecs::decode(&bytes).unwrap();
+        let pipeline::Encoded { bytes, .. } = pipeline::encode(&src, &s).unwrap();
+        let out = pipeline::decode_output(&bytes, format).unwrap();
         assert!(out.meta.exif.is_none() && out.meta.xmp.is_none(), "{format}");
         assert_eq!(out.meta.icc, src.meta.icc, "{format}: the profile must never be stripped");
     }
@@ -289,7 +302,7 @@ fn strip_metadata_keeps_the_profile() {
 fn gray_profile_is_converted_for_rgb_only_targets() {
     let src = decoded(DynamicImage::ImageLuma8(DynamicImage::ImageRgba16(rgba16()).to_luma8()));
     let s = settings(FormatId::Webp, true);
-    let (bytes, _, _) = pipeline::encode(&src, &s).unwrap();
+    let pipeline::Encoded { bytes, .. } = pipeline::encode(&src, &s).unwrap();
     let out = codecs::decode(&bytes).unwrap();
     assert_eq!(out.meta.icc.as_deref().and_then(color::icc_color_space), Some(*b"RGB "));
 }
@@ -303,7 +316,7 @@ fn jpeg_flattens_alpha_onto_the_background() {
     let src = decoded(DynamicImage::ImageRgba16(img));
     let mut s = settings(FormatId::Jpeg, false);
     s.background = [255, 0, 0];
-    let (bytes, _, _) = pipeline::encode(&src, &s).unwrap();
+    let pipeline::Encoded { bytes, .. } = pipeline::encode(&src, &s).unwrap();
     let out = codecs::decode(&bytes).unwrap().image.to_rgb8();
     let p = out.get_pixel(W / 2, H / 2);
     assert!(p[0] > 240 && p[1] < 15 && p[2] < 15, "{p:?}");
@@ -314,7 +327,7 @@ fn cicp_only_sources_get_an_equivalent_icc_profile() {
     let mut src = decoded(sources().remove(0).1);
     src.meta.icc = None;
     src.info.cicp = Some(color::Cicp { primaries: 12, transfer: 13, matrix: 6, full_range: true });
-    let (bytes, _, _) = pipeline::encode(&src, &settings(FormatId::Png, true)).unwrap();
+    let pipeline::Encoded { bytes, .. } = pipeline::encode(&src, &settings(FormatId::Png, true)).unwrap();
     let out = codecs::decode(&bytes).unwrap();
     assert_eq!(out.meta.summary().icc_description.as_deref(), Some("Display P3 (sRGB)"));
 }
@@ -324,7 +337,7 @@ fn orientation_is_applied_and_reset() {
     // A real JPEG carrying EXIF orientation 6 (rotate 90° clockwise to display).
     let mut src = decoded(DynamicImage::ImageRgb8(DynamicImage::ImageRgba16(rgba16()).to_rgb8()));
     src.meta.exif = Some(metadata::exif::build_test_exif(6, None));
-    let (jpeg, _, _) = pipeline::encode(&src, &settings(FormatId::Jpeg, false)).unwrap();
+    let pipeline::Encoded { bytes: jpeg, .. } = pipeline::encode(&src, &settings(FormatId::Jpeg, false)).unwrap();
     let decoded = codecs::decode(&jpeg).unwrap();
     assert_eq!((decoded.image.width(), decoded.image.height()), (H, W), "pixels must be upright");
     assert_eq!(decoded.info.orientation, 6);
@@ -371,7 +384,7 @@ fn convert_writes_atomically_and_never_overwrites_the_source() {
     let dir = tempfile::tempdir().unwrap();
     let src_path = dir.path().join("photo.png");
     let src = decoded(DynamicImage::ImageRgb8(DynamicImage::ImageRgba16(rgba16()).to_rgb8()));
-    let (png, _, _) = pipeline::encode(&src, &settings(FormatId::Png, true)).unwrap();
+    let pipeline::Encoded { bytes: png, .. } = pipeline::encode(&src, &settings(FormatId::Png, true)).unwrap();
     std::fs::write(&src_path, &png).unwrap();
 
     let output =
@@ -413,9 +426,8 @@ fn fixtures_convert_without_losing_metadata() {
         if !registry::is_supported_path(&path) {
             continue;
         }
-        let bytes = std::fs::read(&path).unwrap();
-        let src = codecs::decode(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let (png, _, _) = pipeline::encode(&src, &settings(FormatId::Png, true)).unwrap();
+        let (bytes, src) = codecs::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let pipeline::Encoded { bytes: png, .. } = pipeline::encode(&src, &settings(FormatId::Png, true)).unwrap();
         let out = codecs::decode(&png).unwrap();
         assert_eq!(out.meta.exif.is_some(), src.meta.exif.is_some(), "{}: EXIF", path.display());
         assert_eq!(out.meta.xmp.is_some(), src.meta.xmp.is_some(), "{}: XMP", path.display());
@@ -482,7 +494,8 @@ mod batch {
             p.0[0] = p.0[0].wrapping_add(seed.wrapping_mul(37));
         }
         let img = DynamicImage::ImageRgb8(img);
-        let (bytes, _, _) = pipeline::encode(&decoded(img.clone()), &settings(FormatId::Png, true)).unwrap();
+        let pipeline::Encoded { bytes, .. } =
+            pipeline::encode(&decoded(img.clone()), &settings(FormatId::Png, true)).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();
         img
@@ -731,4 +744,303 @@ fn measure_one_conversion() {
     };
     let s = settings(format, registry::spec(format).lossless);
     pipeline::convert(&path, &s, &output).unwrap();
+}
+
+/// Phase 5 formats: writers without profiles, icons, animation, float, documents and readers.
+mod formats {
+    use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
+
+    use super::{decoded, photo, settings};
+    use crate::{
+        codecs::{self, Frame},
+        color,
+        pipeline::{self, Severity},
+        registry::FormatId,
+    };
+
+    fn rgba8() -> DynamicImage {
+        DynamicImage::ImageRgba8(photo().to_rgba8())
+    }
+
+    /// BMP, QOI and the icon formats have no profile slot: pixels are converted to sRGB, then
+    /// stored losslessly (icons as exact Lanczos renditions).
+    #[test]
+    fn profile_less_targets_convert_to_srgb_and_store_exactly() {
+        let src = decoded(rgba8()); // tagged Display P3
+        for format in [FormatId::Bmp, FormatId::Qoi, FormatId::Ico, FormatId::Icns] {
+            let s = settings(format, true);
+            let enc = pipeline::encode(&src, &s).unwrap_or_else(|e| panic!("{format}: {e}"));
+            let out = pipeline::decode_output(&enc.bytes, format).unwrap_or_else(|e| panic!("{format}: {e}"));
+            let expected = pipeline::expected_output(&enc.prepared, format);
+            let (identical, psnr) = pipeline::compare(&expected, &out.image, 8);
+            assert!(identical, "{format}: pixels differ (PSNR {psnr:?})");
+            assert!(out.meta.icc.is_none(), "{format}");
+            // Converted, not reinterpreted: P3 pixels differ from their sRGB equivalents.
+            assert_ne!(enc.prepared.to_rgba8().as_raw(), src.image.to_rgba8().as_raw(), "{format}: no conversion");
+            assert!(out.info.alpha, "{format}: alpha");
+            let warnings = pipeline::plan(&pipeline::inspect_decoded(&src, &[]), &s);
+            assert!(warnings.iter().any(|w| w.kind == "colorConverted"), "{format}: no colorConverted warning");
+        }
+    }
+
+    #[test]
+    fn icons_hold_every_size_up_to_the_source() {
+        let src = decoded(rgba8()); // 256×192: padded to 256×256
+        let ico = pipeline::encode(&src, &settings(FormatId::Ico, true)).unwrap();
+        // ICONDIR: count at offset 4; entries are 16 bytes from offset 6 (width 0 = 256).
+        let count = u16::from_le_bytes([ico.bytes[4], ico.bytes[5]]);
+        assert_eq!(count, 7);
+        let widths: Vec<u32> =
+            (0..count as usize).map(|i| ico.bytes[6 + i * 16]).map(|w| if w == 0 { 256 } else { w as u32 }).collect();
+        assert_eq!(widths, vec![16, 24, 32, 48, 64, 128, 256]);
+
+        let icns = pipeline::encode(&src, &settings(FormatId::Icns, true)).unwrap();
+        let family = icns::IconFamily::read(std::io::Cursor::new(&icns.bytes)).unwrap();
+        let mut sizes: Vec<u32> = family.available_icons().iter().map(|t| t.pixel_width()).collect();
+        sizes.sort_unstable();
+        sizes.dedup();
+        assert_eq!(sizes, vec![16, 32, 64, 128, 256]);
+    }
+
+    #[test]
+    fn gif_quantizes_but_stays_close() {
+        let src = decoded(DynamicImage::ImageRgb8(photo().to_rgb8()));
+        let s = settings(FormatId::Gif, true);
+        let enc = pipeline::encode(&src, &s).unwrap();
+        let out = codecs::decode(&enc.bytes).unwrap();
+        let (_, psnr) = pipeline::compare(&enc.prepared, &out.image, 8);
+        assert!(psnr.unwrap_or(f64::INFINITY) > 27.0, "GIF PSNR {psnr:?}");
+        let warnings = pipeline::plan(&pipeline::inspect_decoded(&src, &[]), &s);
+        assert!(warnings.iter().any(|w| w.kind == "paletteReduced"));
+    }
+
+    fn animation() -> Vec<Frame> {
+        [(255u8, 0u8, 0u8, 120u32), (0, 255, 0, 80), (0, 0, 255, 1000)]
+            .into_iter()
+            .map(|(r, g, b, delay_ms)| Frame {
+                image: RgbaImage::from_fn(
+                    40,
+                    30,
+                    |x, _| if x < 10 { Rgba([0, 0, 0, 0]) } else { Rgba([r, g, b, 255]) },
+                ),
+                delay_ms,
+            })
+            .collect()
+    }
+
+    fn delays(bytes: &[u8]) -> Vec<u32> {
+        use image::AnimationDecoder;
+        let frames: Vec<image::Frame> = match registry_sniff(bytes) {
+            FormatId::Gif => image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
+                .unwrap()
+                .into_frames()
+                .collect_frames()
+                .unwrap(),
+            FormatId::Png => image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes))
+                .unwrap()
+                .apng()
+                .unwrap()
+                .into_frames()
+                .collect_frames()
+                .unwrap(),
+            _ => image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+                .unwrap()
+                .into_frames()
+                .collect_frames()
+                .unwrap(),
+        };
+        frames.iter().map(|f| f.delay().numer_denom_ms()).map(|(n, d)| n / d.max(1)).collect()
+    }
+
+    fn registry_sniff(bytes: &[u8]) -> FormatId {
+        crate::registry::sniff(bytes).unwrap()
+    }
+
+    #[test]
+    fn animations_keep_every_frame_and_its_timing() {
+        let frames = animation();
+        let gif = codecs::anim::encode_gif(&frames).unwrap();
+        let src = codecs::decode(&gif).unwrap();
+        assert!(src.info.animated);
+        assert_eq!(src.info.frames, 3);
+        assert_eq!(delays(&gif), vec![120, 80, 1000]);
+
+        for (format, lossless) in
+            [(FormatId::Png, true), (FormatId::Webp, true), (FormatId::Webp, false), (FormatId::Gif, true)]
+        {
+            let mut s = settings(format, lossless);
+            s.quality = 90;
+            let enc = pipeline::encode(&src, &s).unwrap_or_else(|e| panic!("{format}: {e}"));
+            assert_eq!(enc.frames, 3, "{format}");
+            let out = codecs::decode(&enc.bytes).unwrap();
+            assert_eq!(out.info.frames, 3, "{format} lossless={lossless}: frames");
+            assert_eq!(delays(&enc.bytes), vec![120, 80, 1000], "{format} lossless={lossless}: timing");
+            // Lossless targets reproduce every frame exactly.
+            if lossless && format != FormatId::Gif {
+                for (a, b) in src.frames.iter().zip(&out.frames) {
+                    assert_eq!(a.image.as_raw(), b.image.as_raw(), "{format}: frame pixels");
+                }
+            }
+            let report = pipeline::verify(&enc, &src, format).unwrap();
+            assert_eq!(report.frames, Some([3, 3]), "{format}");
+        }
+        // A still target keeps the first frame and says so.
+        let warnings = pipeline::plan(&pipeline::inspect_decoded(&src, &[]), &settings(FormatId::Jpeg, false));
+        assert!(warnings.iter().any(|w| w.kind == "animationFlattened" && w.severity == Severity::Warn));
+    }
+
+    #[test]
+    fn exr_stores_linear_light_and_reads_back_exactly() {
+        let src = decoded(DynamicImage::ImageRgb16(photo().to_rgb16())); // Display P3, sRGB curve
+        let s = settings(FormatId::Exr, true);
+        let enc = pipeline::encode(&src, &s).unwrap();
+        let out = codecs::decode(&enc.bytes).unwrap();
+        assert!(out.info.float);
+        assert_eq!(out.info.cicp, Some(codecs::generic::LINEAR_709));
+        assert_eq!(out.image.as_rgb32f().map(|b| b.as_raw()), enc.prepared.as_rgb32f().map(|b| b.as_raw()));
+        // Mid-gray (sRGB 0.5) is 0.214 in linear light; P3 greens leave the BT.709 gamut (< 0).
+        let gray = decoded(DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([128, 128, 128]))));
+        let mut gray = gray;
+        gray.meta.icc = None;
+        let lin = pipeline::encode(&gray, &s).unwrap().prepared;
+        let v = lin.as_rgb32f().unwrap().get_pixel(0, 0)[0];
+        assert!((v - 0.2158).abs() < 0.002, "mid-gray in linear light: {v}");
+        let green = pipeline::encode(
+            &decoded(DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([0, 255, 0])))),
+            &s,
+        )
+        .unwrap();
+        assert!(green.prepared.as_rgb32f().unwrap().get_pixel(0, 0)[0] < -0.01, "P3 green kept out of gamut");
+    }
+
+    #[test]
+    fn float_linear_sources_get_the_srgb_curve_in_integer_targets() {
+        let exr =
+            pipeline::encode(&decoded(DynamicImage::ImageRgb8(photo().to_rgb8())), &settings(FormatId::Exr, true))
+                .unwrap();
+        let src = codecs::decode(&exr.bytes).unwrap();
+        let mut hdr = src.clone();
+        // Brighter than white, and linear mid-gray.
+        if let DynamicImage::ImageRgb32F(b) = &mut hdr.image {
+            b.put_pixel(0, 0, image::Rgb([4.0, 4.0, 4.0]));
+            b.put_pixel(1, 0, image::Rgb([0.2140, 0.2140, 0.2140]));
+        }
+        let png = pipeline::encode(&hdr, &settings(FormatId::Png, true)).unwrap();
+        let out = codecs::decode(&png.bytes).unwrap().image.to_rgb16();
+        assert_eq!(out.get_pixel(0, 0)[0], 65535, "clipped at white");
+        let mid = out.get_pixel(1, 0)[0] as f32 / 65535.0;
+        assert!((mid - 0.5).abs() < 0.003, "linear 0.214 → sRGB 0.5, got {mid}");
+        let icc = codecs::decode(&png.bytes).unwrap().meta.icc.unwrap();
+        assert!(color::icc_description(&icc).unwrap().contains("sRGB"), "curve described by the profile");
+        let warnings = pipeline::plan(&pipeline::inspect_decoded(&hdr, &[]), &settings(FormatId::Png, true));
+        assert!(warnings.iter().any(|w| w.kind == "floatClamped" && w.message.contains("clipped")));
+    }
+
+    #[test]
+    fn psd_composite_reads_with_alpha_and_profile() {
+        let rgba = photo().to_rgba8();
+        let icc = color::test_p3_icc();
+        let psd = codecs::psd::build_test_psd(rgba.width(), rgba.height(), rgba.as_raw(), Some(&icc));
+        let out = codecs::decode(&psd).unwrap();
+        assert_eq!(out.info.format, FormatId::Psd);
+        assert_eq!(out.image.to_rgba8().as_raw(), rgba.as_raw());
+        assert!(out.info.alpha);
+        assert_eq!(out.meta.icc.as_deref(), Some(&icc[..]));
+    }
+
+    #[test]
+    fn svg_renders_at_300_dpi_without_touching_other_files() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="96" height="48">
+            <rect width="48" height="48" fill="#ff0000"/>
+            <image x="48" width="48" height="48" xlink:href="C:/Windows/win.ini"/>
+        </svg>"##;
+        let out = codecs::decode(svg).unwrap();
+        assert_eq!((out.info.width, out.info.height), (300, 150));
+        assert_eq!(out.info.rendered_dpi, Some(300));
+        let rgba = out.image.to_rgba8();
+        assert_eq!(rgba.get_pixel(10, 10), &Rgba([255, 0, 0, 255]));
+        assert_eq!(rgba.get_pixel(250, 100)[3], 0, "external files are not loaded");
+    }
+
+    #[test]
+    fn pdf_pages_render_at_300_dpi() {
+        if !codecs::pdf::renderer_available() {
+            eprintln!("PDFium not found; skipping");
+            return;
+        }
+        let src = decoded(DynamicImage::ImageRgb8(photo().to_rgb8()));
+        let pdf = pipeline::encode(&src, &settings(FormatId::Pdf, true)).unwrap();
+        assert_eq!(codecs::pdf::page_count(&pdf.bytes).unwrap(), 1);
+        let page = codecs::decode(&pdf.bytes).unwrap();
+        // 256 px at 96 dpi = 2.667 in = 800 px at 300 dpi.
+        assert_eq!((page.info.width, page.info.height), (800, 600));
+        let back = image::imageops::resize(&page.image.to_rgb8(), 256, 192, image::imageops::FilterType::Triangle);
+        // PDFium shows the page in sRGB: compare with the source converted the same way.
+        let srgb =
+            crate::viewer::to_display(&src.image, src.meta.icc.as_deref(), None, crate::viewer::DisplaySpace::Srgb);
+        let (_, psnr) = pipeline::compare(&srgb.into(), &back.into(), 8);
+        assert!(psnr.unwrap_or(99.0) > 25.0, "rendered page resembles the image: {psnr:?}");
+    }
+
+    #[test]
+    fn page_paths_round_trip() {
+        let p = std::path::Path::new("C:/docs/report.pdf");
+        let page = codecs::page_path(p, 3);
+        assert_eq!(page, std::path::Path::new("C:/docs/report.pdf#page=3"));
+        assert_eq!(codecs::split_page(&page), (p.to_path_buf(), Some(3)));
+        assert_eq!(codecs::split_page(p), (p.to_path_buf(), None));
+    }
+
+    /// Real camera files, when a folder of them is provided (not committed: they're large).
+    #[test]
+    fn camera_raws_develop_upright_with_camera_metadata() {
+        let Ok(dir) = std::env::var("PICTOTOY_RAW") else { return };
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let (_, src) = codecs::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(src.info.format, FormatId::Raw, "{}", path.display());
+            assert_eq!(src.info.bit_depth, 16);
+            let exif = src.meta.exif.as_deref().unwrap();
+            let make = crate::metadata::exif::ifd0_tag_bytes(exif, 0x010F).unwrap();
+            assert_eq!(crate::metadata::exif::orientation(exif), Some(1));
+            eprintln!(
+                "{}: {}×{} make={} icc={:?}",
+                path.display(),
+                src.info.width,
+                src.info.height,
+                String::from_utf8_lossy(&make),
+                src.meta.icc.as_deref().and_then(color::icc_description)
+            );
+            let enc = pipeline::encode(&src, &settings(FormatId::Tiff, true)).unwrap();
+            let out = codecs::decode(&enc.bytes).unwrap();
+            assert_eq!(out.info.bit_depth, 16);
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn ultra_hdr_gain_maps_are_detected() {
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, 40];
+        jpeg.extend_from_slice(b"http://ns.adobe.com/xap/1.0/\0 hdrgm:Version=\"1.0\"");
+        assert!(codecs::generic::has_gain_map(&jpeg));
+        assert!(!codecs::generic::has_gain_map(b"\xFF\xD8\xFF\xE0 plain"));
+    }
+
+    #[test]
+    fn every_writable_format_encodes_every_layout() {
+        for (name, image) in super::sources() {
+            let src = decoded(image);
+            for entry in crate::registry::all().into_iter().filter(|e| e.availability.write) {
+                let format = entry.spec.id;
+                let s = settings(format, entry.spec.default_lossless);
+                let enc = pipeline::encode(&src, &s).unwrap_or_else(|e| panic!("{name}→{format}: {e}"));
+                let report =
+                    pipeline::verify(&enc, &src, format).unwrap_or_else(|e| panic!("{name}→{format} verify: {e}"));
+                assert!(report.width > 0, "{name}→{format}");
+            }
+        }
+        let _ = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(1, 1);
+    }
 }

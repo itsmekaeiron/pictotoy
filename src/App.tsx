@@ -42,7 +42,7 @@ import {
   type Warning,
 } from "./ipc";
 import { springs, useSpring } from "./motion";
-import { isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
+import { isActive, isPending, isRunnable, pageOf, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
 import { displaySpace } from "./viewer/tiles";
 import { Viewer, type ViewerControls } from "./viewer/Viewer";
@@ -225,8 +225,9 @@ function StatusIcon({ item }: { item: QueueItem }) {
 }
 
 function metaLine(item: QueueItem, paused: boolean) {
+  const page = pageOf(item.path);
   const size = item.inspection
-    ? `${item.inspection.info.width} × ${item.inspection.info.height} · ${formatBytes(item.inspection.fileSize)}`
+    ? `${page ? `Page ${page} · ` : ""}${item.inspection.info.width} × ${item.inspection.info.height} · ${formatBytes(item.inspection.fileSize)}`
     : "";
   switch (item.status) {
     case "inspecting":
@@ -534,7 +535,11 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
           </span>
           {info && (
             <span className="preview-subtitle">
-              {info.format.toUpperCase()} · {info.width} × {info.height} · {info.bitDepth}-bit
+              {info.format.toUpperCase()}
+              {item && pageOf(item.path) ? ` · page ${pageOf(item.path)} of ${info.pages ?? "?"}` : ""} · {info.width} ×{" "}
+              {info.height} ·{" "}
+              {info.float ? "32-bit float" : `${info.bitDepth}-bit`}
+              {info.frames > 1 ? ` · ${info.frames} frames` : ""}
             </span>
           )}
         </div>
@@ -650,7 +655,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
               <ImagePlus size={24} aria-hidden="true" />
             </motion.div>
             <h2>{isDragOver ? "Drop to add" : "Drop images or folders here"}</h2>
-            <p>HEIC, AVIF, JPEG, PNG, WebP and TIFF. Nothing leaves this computer.</p>
+            <p>Photos, camera raws, PDFs, SVGs, PSDs, icons and more. Nothing leaves this computer.</p>
             <button className="browse-button" type="button" onClick={onBrowseFiles}>
               <FolderOpen size={16} aria-hidden="true" />
               Browse images
@@ -800,11 +805,15 @@ function Inspector() {
                   {f.name}
                 </option>
               ))}
-              {unwritable.map((f) => (
-                <option key={f.id} value={f.id} disabled>
-                  {f.name} (read only)
-                </option>
-              ))}
+              {unwritable.length > 0 && (
+                <optgroup label="Read only">
+                  {unwritable.map((f) => (
+                    <option key={f.id} value={f.id} disabled title={f.note ?? undefined}>
+                      {f.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
             <ChevronDown size={15} aria-hidden="true" />
           </div>
@@ -815,8 +824,12 @@ function Inspector() {
                   ? `Up to ${spec.float ? "32-bit float" : `${spec.bitDepths[spec.bitDepths.length - 1]}-bit`}`
                   : `${spec.bitDepths[0]}-bit`,
                 spec.alpha ? "transparency" : "no transparency",
+                spec.palette && "256 colors",
+                spec.animation && "animation",
                 spec.lossless && spec.lossy ? "lossless or lossy" : spec.lossless ? "lossless" : "lossy",
-              ].join(" · ")}
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
           )}
 
@@ -878,7 +891,26 @@ function Inspector() {
                 {selected.inspection.info.float ? "32-bit float" : `${selected.inspection.info.bitDepth}-bit`}
                 {selected.inspection.info.grayscale ? " gray" : ""}
                 {selected.inspection.info.alpha ? " + alpha" : ""}
+                {selected.inspection.info.cmyk ? " (from CMYK)" : ""}
               </dd>
+              {selected.inspection.info.frames > 1 && (
+                <>
+                  <dt>Frames</dt>
+                  <dd>{selected.inspection.info.frames}</dd>
+                </>
+              )}
+              {selected.inspection.info.pages != null && selected.inspection.info.pages > 1 && (
+                <>
+                  <dt>Pages</dt>
+                  <dd>{selected.inspection.info.pages}</dd>
+                </>
+              )}
+              {selected.inspection.info.renderedDpi != null && (
+                <>
+                  <dt>Rendered</dt>
+                  <dd>At {selected.inspection.info.renderedDpi} dpi</dd>
+                </>
+              )}
               <dt>Color</dt>
               <dd className="truncate" title={colorLabel(selected.inspection)}>
                 {colorLabel(selected.inspection)}
@@ -1134,6 +1166,14 @@ function VerifyPanel({ item }: { item: QueueItem }) {
         </dd>
         <dt>Fidelity</dt>
         <dd>{v.pixelsIdentical ? "Bit-exact" : `${v.psnr?.toFixed(1)} dB PSNR`}</dd>
+        {v.frames && (
+          <>
+            <dt>Frames</dt>
+            <dd className={v.frames[0] === v.frames[1] ? "status-ok" : "status-warn"}>
+              {v.frames[1]} of {v.frames[0]}
+            </dd>
+          </>
+        )}
         {row("Profile", v.icc)}
         {row("EXIF", v.exif)}
         {row("XMP", v.xmp)}

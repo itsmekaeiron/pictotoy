@@ -20,25 +20,21 @@ fn decoded_rgba8(width: u32, height: u32, rgba: Vec<u8>, orientation: u16, decod
     } else {
         image::DynamicImage::ImageRgb8(image::DynamicImage::ImageRgba8(image).to_rgb8())
     };
-    Decoded {
-        info: super::SourceInfo {
-            format: crate::registry::FormatId::Heic,
-            width,
-            height,
-            bit_depth: 8,
-            float: false,
-            channels: if alpha { 4 } else { 3 },
-            alpha,
-            grayscale: false,
-            cicp: None,
-            gain_map: false,
-            animated: false,
-            cmyk: false,
-            decoder,
-            orientation,
-        },
-        image,
-        meta: Default::default(),
+    let mut decoded = Decoded::still(crate::registry::FormatId::Heic, image, Default::default(), decoder);
+    decoded.info.orientation = orientation;
+    decoded
+}
+
+/// JPEG XR through Windows Imaging Component (the only JPEG XR decoder we can ship).
+pub fn decode_jxr(bytes: &[u8]) -> crate::error::Result<Decoded> {
+    #[cfg(target_os = "windows")]
+    {
+        platform::decode_jxr(bytes).map_err(|e| crate::error::Error::decode(crate::registry::FormatId::Jxr, e))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = bytes;
+        Err(crate::error::Error::ReadUnsupported(crate::registry::FormatId::Jxr))
     }
 }
 
@@ -94,7 +90,12 @@ mod platform {
         }
     }
 
-    fn decode_with_wic(bytes: &[u8]) -> Result<Decoded, String> {
+    /// Open the first frame of an image with WIC and hand it to `f`. The stream borrows `bytes`
+    /// without copying, so everything WIC touches stays inside this call.
+    fn with_frame<T>(
+        bytes: &[u8],
+        f: impl FnOnce(&IWICImagingFactory, &IWICBitmapFrameDecode) -> Result<T, String>,
+    ) -> Result<T, String> {
         if u32::try_from(bytes.len()).is_err() {
             return Err("file is larger than a WIC memory stream can hold".into());
         }
@@ -106,45 +107,104 @@ mod platform {
         } else {
             return Err(format!("could not initialize COM: {}", windows::core::Error::from(hr)));
         };
-
         unsafe {
             let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| format!("could not create the imaging factory: {e}"))?;
             let stream = factory.CreateStream().map_err(|e| format!("could not create a stream: {e}"))?;
-            // The stream borrows `bytes` without copying; `bytes` outlives every use below.
             stream.InitializeFromMemory(bytes).map_err(|e| format!("could not wrap the file in a stream: {e}"))?;
-            let decoder =
-                factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).map_err(
-                    |e| format!("no installed codec can open it (the HEIF/HEVC extensions may be missing): {e}"),
-                )?;
+            let decoder = factory
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .map_err(|e| format!("no installed codec can open it: {e}"))?;
             let frame = decoder.GetFrame(0).map_err(|e| format!("could not read the first frame: {e}"))?;
+            f(&factory, &frame)
+        }
+    }
 
+    /// Convert the frame to `format` and copy out `bytes_per_pixel`-sized pixels.
+    unsafe fn copy_as(
+        factory: &IWICImagingFactory,
+        frame: &IWICBitmapFrameDecode,
+        format: &windows::core::GUID,
+        bytes_per_pixel: usize,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        unsafe {
             let (mut width, mut height) = (0u32, 0u32);
             frame.GetSize(&mut width, &mut height).map_err(|e| format!("could not read the dimensions: {e}"))?;
-            let len = rgba_len(width, height)?;
-
+            let len = rgba_len(width, height)? / 4 * bytes_per_pixel;
             let converter =
                 factory.CreateFormatConverter().map_err(|e| format!("could not create a pixel converter: {e}"))?;
             converter
-                .Initialize(
-                    &frame,
-                    &GUID_WICPixelFormat32bppRGBA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .map_err(|e| format!("could not convert pixels to RGBA: {e}"))?;
-
-            let mut rgba = Vec::new();
-            rgba.try_reserve_exact(len).map_err(|e| format!("could not allocate the pixel buffer: {e}"))?;
-            rgba.resize(len, 0);
+                .Initialize(frame, format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
+                .map_err(|e| format!("could not convert the pixels: {e}"))?;
+            let mut buf = Vec::new();
+            buf.try_reserve_exact(len).map_err(|e| format!("could not allocate the pixel buffer: {e}"))?;
+            buf.resize(len, 0);
             converter
-                .CopyPixels(std::ptr::null(), width * 4, &mut rgba)
+                .CopyPixels(std::ptr::null(), width * bytes_per_pixel as u32, &mut buf)
                 .map_err(|e| format!("could not copy the decoded pixels: {e}"))?;
-
-            Ok(decoded_rgba8(width, height, rgba, orientation(&frame), NAME))
+            Ok((width, height, buf))
         }
+    }
+
+    fn decode_with_wic(bytes: &[u8]) -> Result<Decoded, String> {
+        with_frame(bytes, |factory, frame| unsafe {
+            let (width, height, rgba) = copy_as(factory, frame, &GUID_WICPixelFormat32bppRGBA, 4)?;
+            Ok(decoded_rgba8(width, height, rgba, orientation(frame), NAME))
+        })
+        .map_err(|e| {
+            if e.starts_with("no installed codec") {
+                format!("{e} (the HEIF/HEVC extensions may be missing)")
+            } else {
+                e
+            }
+        })
+    }
+
+    /// JPEG XR keeps its precision: float and fixed-point (scRGB, linear) sources become 32-bit
+    /// float, deeper integer sources 16-bit, everything else 8-bit. Untagged JPEG XR is sRGB.
+    pub(super) fn decode_jxr(bytes: &[u8]) -> Result<Decoded, String> {
+        use image::{DynamicImage, ImageBuffer};
+        use windows::Win32::Graphics::Imaging::{
+            GUID_WICPixelFormat64bppRGBA, GUID_WICPixelFormat128bppRGBAFloat, IWICPixelFormatInfo2,
+            WICPixelFormatNumericRepresentationFixed, WICPixelFormatNumericRepresentationFloat,
+        };
+        use windows::core::Interface;
+        with_frame(bytes, |factory, frame| unsafe {
+            let pixel_format = frame.GetPixelFormat().map_err(|e| format!("could not read the pixel format: {e}"))?;
+            let info: IWICPixelFormatInfo2 = factory
+                .CreateComponentInfo(&pixel_format)
+                .and_then(|c| c.cast())
+                .map_err(|e| format!("unknown pixel format: {e}"))?;
+            let numeric = info.GetNumericRepresentation().map_err(|e| e.to_string())?;
+            let bits = info.GetBitsPerPixel().map_err(|e| e.to_string())?;
+            let channels = info.GetChannelCount().map_err(|e| e.to_string())?.max(1);
+            let alpha = info.SupportsTransparency().map(|b| b.as_bool()).unwrap_or(false);
+            let float = numeric == WICPixelFormatNumericRepresentationFloat
+                || numeric == WICPixelFormatNumericRepresentationFixed;
+            let (image, cicp) = if float {
+                let (w, h, buf) = copy_as(factory, frame, &GUID_WICPixelFormat128bppRGBAFloat, 16)?;
+                let px: Vec<f32> = buf.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+                let img = ImageBuffer::from_raw(w, h, px).ok_or("pixel buffer size mismatch")?;
+                let img = DynamicImage::ImageRgba32F(img);
+                let img = if alpha { img } else { DynamicImage::ImageRgb32F(img.to_rgb32f()) };
+                (img, Some(super::super::generic::LINEAR_709))
+            } else if bits / channels > 8 {
+                let (w, h, buf) = copy_as(factory, frame, &GUID_WICPixelFormat64bppRGBA, 8)?;
+                let px: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let img =
+                    DynamicImage::ImageRgba16(ImageBuffer::from_raw(w, h, px).ok_or("pixel buffer size mismatch")?);
+                (if alpha { img } else { DynamicImage::ImageRgb16(img.to_rgb16()) }, None)
+            } else {
+                let (w, h, buf) = copy_as(factory, frame, &GUID_WICPixelFormat32bppRGBA, 4)?;
+                let img =
+                    DynamicImage::ImageRgba8(ImageBuffer::from_raw(w, h, buf).ok_or("pixel buffer size mismatch")?);
+                (if alpha { img } else { DynamicImage::ImageRgb8(img.to_rgb8()) }, None)
+            };
+            let mut decoded = Decoded::still(crate::registry::FormatId::Jxr, image, Default::default(), NAME);
+            decoded.info.cicp = cicp;
+            decoded.info.orientation = orientation(frame);
+            Ok(decoded)
+        })
     }
 }
 

@@ -82,7 +82,15 @@ type WorkspaceStore = {
 };
 
 export function basename(path: string) {
-  return path.split(/[\\/]/).pop() ?? path;
+  const name = path.split(/[\\/]/).pop() ?? path;
+  // One page of a document is queued as `file.pdf#page=3`.
+  return name.replace(/#page=\d+$/, "");
+}
+
+/** The page number of a queued document page (`file.pdf#page=3`), or null. */
+export function pageOf(path: string) {
+  const page = /#page=(\d+)$/.exec(path);
+  return page ? Number(page[1]) : null;
 }
 
 export const isActive = (item: QueueItem) => item.status === "queued" || item.status === "converting";

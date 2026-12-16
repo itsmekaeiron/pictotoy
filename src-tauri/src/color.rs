@@ -142,6 +142,131 @@ pub fn icc_description(icc: &[u8]) -> Option<String> {
     None
 }
 
+/// Whether a profile is (a variant of) sRGB, by its name. Converting between near-identical
+/// sRGB profiles would only add rounding noise, so these pass through untouched.
+pub fn is_srgb(icc: &[u8]) -> bool {
+    icc_color_space(icc) == Some(*b"RGB ") && icc_description(icc).is_some_and(|d| is_srgb_name(&d))
+}
+
+/// "sRGB IEC61966-2.1", "sRGB built-in", … but not "Display P3 (sRGB)" (a P3 profile with the
+/// sRGB curve) or linear variants.
+pub fn is_srgb_name(description: &str) -> bool {
+    let d = description.trim().to_ascii_lowercase();
+    d.starts_with("srgb") && !d.contains("linear")
+}
+
+/// The profile describing a source's pixels: its ICC, else one synthesized from CICP. `None`
+/// means sRGB (untagged images are sRGB by convention, which is the only assumption we make).
+pub fn source_profile(icc: Option<&[u8]>, cicp: Option<Cicp>) -> Result<Option<Vec<u8>>> {
+    Ok(match icc {
+        Some(icc) if icc_color_space(icc) == Some(*b"GRAY") => Some(gray_icc_to_rgb(icc)?),
+        Some(icc) if is_srgb(icc) => None,
+        Some(icc) => Some(icc.to_vec()),
+        None => match cicp {
+            // BT.709 primaries with the sRGB curve is sRGB.
+            Some(Cicp { primaries: 1 | 2, transfer: 13 | 2, .. }) | None => None,
+            Some(c) => icc_from_cicp(c)?,
+        },
+    })
+}
+
+/// Linear-light BT.709 (scRGB without the offset): OpenEXR's default meaning.
+pub fn linear_709_profile() -> Result<Profile> {
+    let icc = icc_from_cicp(Cicp { primaries: 1, transfer: 8, matrix: 0, full_range: true })?
+        .ok_or_else(|| Error::Color("no linear profile".into()))?;
+    Profile::new_icc(&icc).map_err(|e| Error::Color(e.to_string()))
+}
+
+/// Convert float RGBA pixels between profiles (unbounded: out-of-gamut values survive).
+pub fn transform_rgba_f32(pixels: &mut [[f32; 4]], from: &Profile, to: &Profile) -> Result<()> {
+    use lcms2::{DisallowCache, Flags, GlobalContext, Intent, PixelFormat, Transform};
+    use rayon::prelude::*;
+    let t = Transform::<[f32; 4], [f32; 4], GlobalContext, DisallowCache>::new_flags_context(
+        GlobalContext::new(),
+        from,
+        PixelFormat::RGBA_FLT,
+        to,
+        PixelFormat::RGBA_FLT,
+        Intent::RelativeColorimetric,
+        Flags::NO_CACHE | Flags::COPY_ALPHA,
+    )
+    .map_err(|e| Error::Color(e.to_string()))?;
+    pixels.par_chunks_mut(1 << 14).for_each(|chunk| {
+        let src = chunk.to_vec();
+        t.transform_pixels(&src, chunk);
+    });
+    Ok(())
+}
+
+/// The sRGB transfer function (encode), applied to linear values; negatives mirror, values
+/// above 1 extend the curve (they are clipped later, when stored as integers).
+pub fn srgb_encode(v: f32) -> f32 {
+    let a = v.abs();
+    let e = if a <= 0.003_130_8 { a * 12.92 } else { 1.055 * a.powf(1.0 / 2.4) - 0.055 };
+    e.copysign(v)
+}
+
+/// Whether two profiles render colors the same (within ΔE 0.5 on a grid of test colors),
+/// e.g. an ICC profile and the equivalent one a codec synthesized from its own color encoding.
+pub fn equivalent(a: &[u8], b: &[u8]) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Ok(pa), Ok(pb)) = (Profile::new_icc(a), Profile::new_icc(b)) else { return false };
+    if pa.color_space() != pb.color_space() {
+        return false;
+    }
+    let gray = pa.color_space() == lcms2::ColorSpaceSignature::GrayData;
+    let lab = Profile::new_lab4_context(lcms2::GlobalContext::new(), lcms2::CIExyY::d50()).ok();
+    let Some(lab) = lab else { return false };
+    let steps = [0u16, 8192, 21845, 43690, 65535];
+    if gray {
+        let input: Vec<u16> = steps.to_vec();
+        let mk = |p: &Profile| {
+            lcms2::Transform::<u16, [f64; 3]>::new(
+                p,
+                lcms2::PixelFormat::GRAY_16,
+                &lab,
+                lcms2::PixelFormat::Lab_DBL,
+                lcms2::Intent::RelativeColorimetric,
+            )
+            .ok()
+        };
+        let (Some(ta), Some(tb)) = (mk(&pa), mk(&pb)) else { return false };
+        let (mut oa, mut ob) = (vec![[0.0; 3]; input.len()], vec![[0.0; 3]; input.len()]);
+        ta.transform_pixels(&input, &mut oa);
+        tb.transform_pixels(&input, &mut ob);
+        return oa.iter().zip(&ob).all(|(x, y)| delta_e(x, y) < 0.5);
+    }
+    let mut input: Vec<[u16; 3]> = Vec::new();
+    for r in steps {
+        for g in steps {
+            for b in steps {
+                input.push([r, g, b]);
+            }
+        }
+    }
+    let mk = |p: &Profile| {
+        lcms2::Transform::<[u16; 3], [f64; 3]>::new(
+            p,
+            lcms2::PixelFormat::RGB_16,
+            &lab,
+            lcms2::PixelFormat::Lab_DBL,
+            lcms2::Intent::RelativeColorimetric,
+        )
+        .ok()
+    };
+    let (Some(ta), Some(tb)) = (mk(&pa), mk(&pb)) else { return false };
+    let (mut oa, mut ob) = (vec![[0.0; 3]; input.len()], vec![[0.0; 3]; input.len()]);
+    ta.transform_pixels(&input, &mut oa);
+    tb.transform_pixels(&input, &mut ob);
+    oa.iter().zip(&ob).all(|(x, y)| delta_e(x, y) < 0.5)
+}
+
+fn delta_e(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
 #[cfg(test)]
 pub fn test_p3_icc() -> Vec<u8> {
     icc_from_cicp(Cicp { primaries: 12, transfer: 13, matrix: 6, full_range: true }).unwrap().unwrap()

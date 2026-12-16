@@ -5,6 +5,7 @@
 //! added back by each encoder.
 
 pub mod exif;
+pub mod exif_writer;
 pub mod xmp;
 
 use serde::Serialize;

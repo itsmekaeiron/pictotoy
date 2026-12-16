@@ -23,6 +23,35 @@ to 3200%. Above 100% it samples nearest-neighbor, so you see the actual pixels. 
 view into the original and the result, with a draggable divider. Pan and divider have momentum
 and rubber-band edges.
 
+**Phase 5 — remaining formats (done).** Camera raws, JPEG XL, PSD, SVG, PDF, OpenEXR,
+ICO/CUR/ICNS, GIF/APNG/animated WebP, BMP, QOI, TGA, DDS, PNM, Radiance HDR and JPEG XR. See
+[Formats](#formats).
+
+## Formats
+
+| Format | Read | Write | Notes |
+| --- | --- | --- | --- |
+| JPEG | ✓ | ✓ | mozjpeg, q95 4:4:4 by default. Ultra HDR gain maps are detected. |
+| PNG / APNG | ✓ | ✓ | 8/16-bit; animation kept with exact frame timing. |
+| WebP | ✓ | ✓ | Lossless or lossy; animation kept. |
+| AVIF | ✓ | ✓ | Written through libheif + aom. |
+| JPEG XL | ✓ | ✓ | Read with jxl-oxide, written with libjxl (lossless keeps the original profile). |
+| TIFF | ✓ | ✓ | |
+| GIF | ✓ | ✓ | 256-color palette; animation kept. |
+| BMP, QOI | ✓ | ✓ | No profile slot: pixels are converted to sRGB. |
+| ICO | ✓ | ✓ | Every size from 16 to 256 px that fits the source, Lanczos3 in linear light. |
+| ICNS | ✓ | ✓ | 16 to 1024 px, retina variants included. |
+| OpenEXR | ✓ | ✓ | Written as linear BT.709 32-bit float. |
+| PDF | ✓ | ✓ | Each page is its own queue item, rendered at 300 dpi by PDFium. Written as one page holding the image, its ICC profile, alpha and XMP. |
+| HEIC | ✓ | — | See [HEIC decoding](#heic-decoding). Live Photos give their still. |
+| Camera raw | ✓ | — | LibRaw, developed with the camera's white balance into 16-bit Rec. 2020; EXIF rebuilt from the raw's tags. DNG/ProRAW, CR2/CR3, NEF, ARW, RAF, ORF, RW2 and more. |
+| PSD / PSB | ✓ | — | The flattened composite, at its bit depth, with alpha, ICC, EXIF and XMP. CMYK is converted with its embedded profile. |
+| SVG / SVGZ | ✓ | — | resvg at 300 dpi. External files are never loaded. |
+| CUR, TGA, DDS, PNM, Radiance HDR | ✓ | — | |
+| JPEG XR | ✓ | — | Windows only (WIC). |
+
+Formats whose library is missing from a build show as unavailable, with the reason.
+
 ## How the viewer works
 
 - **Views.** Rust ([viewer.rs](src-tauri/src/viewer.rs)) decodes the image once. lcms2 converts
@@ -92,16 +121,21 @@ and rubber-band edges.
   lists each loss for the current target with a severity (info / warn / block) and a suggested
   format. Possible losses: bit-depth reduction, flattened alpha, dropped metadata, lossy
   encoding, 4:2:0 chroma, flattened animation, and HDR to SDR (blocked; AVIF suggested).
-- **Pixels.** Pixels stay at source precision end to end, and nothing is resampled. Orientation
-  is applied to the pixels and EXIF orientation is reset to 1.
+  Phase 5 adds: vectors rasterized, raw development, palette reduction, icon sizes, CMYK and
+  color conversion, float clamping and linear-light sources.
+- **Pixels.** Pixels stay at source precision end to end. Only icons are resampled (Lanczos3 in
+  gamma-correct, premultiplied linear light). Orientation is applied to the pixels and EXIF
+  orientation is reset to 1.
 - **Defaults.** Encoding defaults to lossless. JPEG uses mozjpeg at q95 with 4:4:4 chroma.
 - **Color.** ICC profiles are never stripped. If a source describes its color only with CICP
   (AVIF/HEIC), lcms2 builds an equivalent ICC profile. A gray profile is converted to an
-  equivalent RGB one for RGB-only targets.
+  equivalent RGB one for RGB-only targets. Targets without a profile slot (GIF, BMP, ICO,
+  ICNS, QOI) get their pixels converted to sRGB. Linear float sources (EXR, HDR, JXR) get the sRGB
+  curve for integer targets, and EXR output is linear BT.709.
 - **Metadata.** EXIF, XMP and ICC are carried into every target that can hold them. GPS
   removal is on by default and wipes the coordinates in EXIF and XMP.
 - **Verify.** Verify re-decodes the written file and reports pixel identity (or PSNR), plus
-  whether the profile, EXIF, XMP and GPS were kept.
+  whether the profile, EXIF, XMP, GPS and every animation frame were kept.
 - **Writes.** Files are written atomically (temp file + rename). The source is never
   overwritten. When a name is taken: keep both / skip / replace.
 
@@ -130,11 +164,17 @@ the suggested lossless/HDR alternative and is written by libheif with **aom** (B
 - libheif and libde265 are **LGPL-3.0** and are linked **dynamically**. aom is **BSD-2-Clause**.
 - libheif must be built **without x265** (GPL). vcpkg's libheif port enables x265 by default
   through its `hevc` feature, so install it with the explicit features shown below.
+- libjxl is **BSD-3-Clause**. LibRaw is dual-licensed **CDDL-1.0 / LGPL-2.1**; Pictotoy uses it
+  under CDDL-1.0, linked dynamically. Its dependency jasper is under the JasPer License 2.0.
+- PDFium (BSD-3/Apache-2.0) is loaded at runtime from the
+  [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) build. Without it, PDF reading
+  is unavailable; PDF writing doesn't need it.
 - The installers (Phase 8) will ship the DLLs with their license notices and a pointer to the
   sources.
 
-The libheif path is the default cargo feature `libheif`. With `--no-default-features` the app
-reads HEIC through the OS codecs only and can't write AVIF.
+The native libraries are default cargo features: `libheif`, `libjxl` (JPEG XL writing) and
+`libraw` (camera raws). With `--no-default-features` the app reads HEIC through the OS codecs
+only and can't write AVIF or JPEG XL or read raws.
 
 ## Development setup
 
@@ -147,17 +187,20 @@ Requirements: Node.js 20+, Rust (stable, via [rustup](https://rustup.rs)), and t
 git clone https://github.com/microsoft/vcpkg C:\dev\vcpkg
 C:\dev\vcpkg\bootstrap-vcpkg.bat -disableMetrics
 # explicit features only: the default ones pull in GPL x265
-C:\dev\vcpkg\vcpkg install "libheif[core,libde265,aom]:x64-windows"
+C:\dev\vcpkg\vcpkg install "libheif[core,libde265,aom]:x64-windows" libjxl:x64-windows libraw:x64-windows
 setx VCPKG_ROOT C:\dev\vcpkg   # then open a new terminal
+# PDFium: extract pdfium-win-x64.tgz from github.com/bblanchon/pdfium-binaries
+setx PDFIUM_DIR C:\dev\pdfium   # the folder that holds bin\pdfium.dll
 ```
 
-`src-tauri/build.rs` copies `heif.dll`, `libde265.dll` and `aom.dll` next to the built
-executable.
+`src-tauri/build.rs` compiles the small C shims in `src-tauri/native` against the vcpkg
+headers and copies the DLLs (libheif, libjxl, LibRaw and their dependencies, plus
+`pdfium.dll`) next to the built executable.
 
 ### macOS
 
 ```sh
-brew install libheif
+brew install libheif jpeg-xl libraw
 ```
 
 Homebrew's libheif is built with x265. That's fine for local development, but release builds
@@ -166,8 +209,11 @@ Homebrew's libheif is built with x265. That's fine for local development, but re
 ### Linux (Debian/Ubuntu)
 
 ```sh
-sudo apt install libheif-dev libde265-dev libaom-dev
+sudo apt install libheif-dev libde265-dev libaom-dev libjxl-dev libraw-dev
 ```
+
+On macOS and Linux, set `VCPKG_ROOT` to a vcpkg tree with libjxl and libraw (the shims build
+against it) and `PDFIUM_DIR` to an extracted pdfium-binaries build.
 
 ### Run
 
@@ -189,12 +235,17 @@ cd src-tauri && cargo test
   sibling's output, and a paused batch starts nothing until resumed. A cancelled batch writes
   nothing, and cancelling one file spares the rest. A damaged file fails on its own, and the
   memory budget runs oversized items one at a time.
+- Formats: profile-less targets store sRGB exactly, icons hold every size, GIF stays close,
+  animations keep every frame and its timing, EXR round-trips linear light, PSD composites,
+  SVG and PDF render at 300 dpi, page paths round-trip and Ultra HDR gain maps are detected.
 
 To re-measure the memory factors, run the ignored probe and watch the process's peak working
 set: `PICTOTOY_MEASURE=big.png PICTOTOY_MEASURE_FORMAT=avif cargo test measure_one_conversion -- --ignored`.
 
 Set `PICTOTOY_FIXTURES=/path/to/folder` (default `../fixtures`) to also convert real
-HEIC/AVIF/JPEG files. For HEIC, the test checks that the OS decoder and libheif agree.
+HEIC/AVIF/JPEG files. For HEIC, the test checks that the OS decoder and libheif agree. Set
+`PICTOTOY_RAW=/path/to/folder` to develop real camera raws and check their size, orientation
+and camera metadata (CC0 samples from [raw.pixls.us](https://raw.pixls.us) work well).
 
 ## Known limitations
 
@@ -213,6 +264,11 @@ HEIC/AVIF/JPEG files. For HEIC, the test checks that the OS decoder and libheif 
 - Lossy WebP is always 4:2:0. The planner warns and offers lossless WebP.
 - WIC's 180° orientation can't be cross-checked against libheif. Rotations by 90° are checked
   through the dimensions.
+- PSD: only the flattened composite is read, not layers. Lab PSDs are not supported.
+- SVG and PDF are rasterized at a fixed 300 dpi (capped at 200 MP). SVG text uses system fonts.
+- JPEG XL output is a still image; animated sources should go to WebP, PNG or GIF.
+- JPEG XR reads only on Windows. HEIC can't be written (see above).
+- Raws are developed with fixed settings (camera white balance, no exposure or noise controls).
 
 ## Project layout
 
@@ -229,8 +285,11 @@ src-tauri/src/
   registry.rs            format capabilities (drives the UI)
   pipeline.rs            plan → prepare → encode → verify → no-clobber write
   jobs.rs                scheduler, batches, pause/cancel, progress events
-  codecs/                decoders and encoders (generic, heif, os_heic, jpeg, png, webp, tiff)
-  metadata/              EXIF/XMP parsing, orientation, GPS stripping
+  codecs/                decoders and encoders (generic, heif, os_heic, jpeg, png, webp, tiff,
+                         jxl, raw, psd, svg, pdf, icons, anim, simple)
+  resize.rs              Lanczos3 in linear light (icon sizes)
+src-tauri/native/        C shims for libjxl and LibRaw
+  metadata/              EXIF/XMP parsing, orientation, GPS stripping, EXIF writer (raws)
   color.rs               lcms2: CICP→ICC, gray→RGB profiles, profile descriptions
   preview.rs             color-tagged thumbnails
   viewer.rs              tiled full-resolution views: color conversion, pyramid, result views
@@ -247,4 +306,9 @@ src-tauri/src/
     (Zlib/Apache-2.0/MIT).
   - image, png, tiff (MIT/Apache-2.0), mozjpeg (IJG/BSD/Zlib), libwebp via `webp` (BSD-3),
     oxipng (MIT), lcms2 (MIT), libheif-sys (MIT), thiserror, rayon (MIT/Apache-2.0).
-- **Native:** libheif (LGPL-3.0), libde265 (LGPL-3.0), aom (BSD-2-Clause), dynamically linked.
+  - jxl-oxide (MIT/Apache-2.0), resvg (Apache-2.0/MIT), pdfium-render (MIT/Apache-2.0), icns
+    (MIT), libwebp-sys (MIT), flate2 (MIT/Apache-2.0), cc (MIT/Apache-2.0).
+- **Native:** libheif (LGPL-3.0), libde265 (LGPL-3.0), aom (BSD-2-Clause), libjxl
+  (BSD-3-Clause) with highway (Apache-2.0) and brotli (MIT), LibRaw (CDDL-1.0) with jasper
+  (JasPer 2.0), libjpeg-turbo (IJG/BSD-3) and zlib, Little CMS (MIT), PDFium
+  (BSD-3/Apache-2.0); all dynamically linked or loaded.

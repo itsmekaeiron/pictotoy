@@ -552,9 +552,13 @@ mod ffi {
                 decoder: "libheif",
                 // libheif already applied irot/imir; the EXIF tag must not rotate again.
                 orientation: 1,
+                frames: 1,
+                pages: None,
+                rendered_dpi: None,
             },
             image,
             meta: Metadata::default(),
+            frames: Vec::new(),
         };
         container.fill(&mut decoded);
         decoded.info.bit_depth = container.luma_bits.max(8);

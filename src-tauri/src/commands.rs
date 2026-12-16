@@ -71,7 +71,16 @@ fn walk(path: &Path, out: &mut BTreeSet<PathBuf>, depth: usize) {
             }
         }
     } else if registry::is_supported_path(path) {
-        out.insert(path.to_path_buf());
+        // A multi-page document becomes one entry per page.
+        let pages = (registry::from_extension(path) == Some(FormatId::Pdf))
+            .then(|| std::fs::read(path).ok().and_then(|b| codecs::pdf::page_count(&b).ok()))
+            .flatten()
+            .unwrap_or(1);
+        if pages > 1 {
+            out.extend((1..=pages.min(10_000)).map(|p| codecs::page_path(path, p)));
+        } else {
+            out.insert(path.to_path_buf());
+        }
     }
 }
 
@@ -79,8 +88,7 @@ fn walk(path: &Path, out: &mut BTreeSet<PathBuf>, depth: usize) {
 pub async fn inspect(path: PathBuf, cache: State<'_, Inspections>) -> Result<Inspection> {
     let p = path.clone();
     let inspection = blocking(move || {
-        let bytes = pipeline::read(&p)?;
-        let decoded = codecs::decode(&bytes)?;
+        let (bytes, decoded) = codecs::open(&p)?;
         Ok(pipeline::inspect_decoded(&decoded, &bytes))
     })
     .await?;
@@ -109,8 +117,7 @@ pub fn plan(
 #[tauri::command]
 pub async fn preview(path: PathBuf, max_edge: u32) -> Result<Response> {
     blocking(move || {
-        let bytes = pipeline::read(&path)?;
-        let decoded = codecs::decode(&bytes)?;
+        let (_, decoded) = codecs::open(&path)?;
         let preview = preview::render(&decoded, max_edge.clamp(16, 8192))?;
         Ok(Response::new(preview.bytes))
     })
@@ -132,11 +139,13 @@ fn weight(inspection: Option<&Inspection>, format: FormatId) -> u64 {
     };
     let decoded = info.width as u64 * info.height as u64 * info.channels.max(3) as u64 * bytes_per_sample;
     let factor = match format {
-        FormatId::Avif | FormatId::Heic => 14,
-        FormatId::Webp => 10,
+        FormatId::Avif | FormatId::Heic | FormatId::Jxl => 14,
+        FormatId::Webp | FormatId::Exr => 10,
         _ => 8,
     };
-    decoded * factor + i.file_size
+    // Animations hold every composited RGBA frame, plus a prepared copy for the encoder.
+    let frames = if info.animated { info.frames as u64 * info.width as u64 * info.height as u64 * 4 * 2 } else { 0 };
+    decoded * factor + frames + i.file_size
 }
 
 /// Queue `paths` for conversion and return at once. Progress arrives as `batch://item` events and

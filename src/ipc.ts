@@ -2,7 +2,30 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type FormatId = "jpeg" | "png" | "webp" | "tiff" | "avif" | "heic";
+export type FormatId =
+  | "jpeg"
+  | "png"
+  | "webp"
+  | "avif"
+  | "jxl"
+  | "heic"
+  | "tiff"
+  | "gif"
+  | "bmp"
+  | "ico"
+  | "icns"
+  | "qoi"
+  | "exr"
+  | "pdf"
+  | "raw"
+  | "psd"
+  | "svg"
+  | "cur"
+  | "tga"
+  | "dds"
+  | "pnm"
+  | "hdr"
+  | "jxr";
 
 export type FormatEntry = {
   id: FormatId;
@@ -18,6 +41,10 @@ export type FormatEntry = {
   defaultLossless: boolean;
   defaultQuality: number;
   metadata: { exif: boolean; xmp: boolean; icc: boolean };
+  /** Implemented by this build (independent of optional libraries being present). */
+  writable: boolean;
+  /** Output is reduced to a 256-color palette. */
+  palette: boolean;
   read: boolean;
   write: boolean;
   note: string | null;
@@ -40,6 +67,9 @@ export type SourceInfo = {
   cmyk: boolean;
   decoder: string;
   orientation: number;
+  frames: number;
+  pages: number | null;
+  renderedDpi: number | null;
 };
 
 export type MetadataSummary = {
@@ -101,6 +131,7 @@ export type VerifyReport = {
   pixelsIdentical: boolean;
   psnr: number | null;
   decoder: string;
+  frames: [number, number] | null;
 };
 
 export type ConvertReport = {

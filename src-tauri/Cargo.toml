@@ -11,12 +11,18 @@ name = "pictotoy_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# libheif + libde265 HEIC fallback. On by default; `--no-default-features` builds without the
-# native library (OS codecs only).
-default = ["libheif"]
+# Native libraries from vcpkg, dynamically linked. `--no-default-features` builds without them:
+# HEIC then needs the OS codec, JPEG XL can be read but not written, and camera raw is off.
+default = ["libheif", "libjxl", "libraw"]
+# libheif + libde265 (LGPL-3.0) HEIC fallback and aom (BSD-2) AV1.
 libheif = ["dep:libheif-sys"]
+# libjxl encoder (BSD-3-Clause). Decoding uses jxl-oxide (pure Rust) either way.
+libjxl = []
+# LibRaw (CDDL-1.0 or LGPL-2.1, our choice: CDDL-1.0) for camera raw.
+libraw = []
 
 [build-dependencies]
+cc = "1.14.0"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -29,7 +35,7 @@ serde_json = "1"
 libheif-sys = { version = "5.3.2", default-features = false, features = ["v1_17"], optional = true }
 libc = "0.2"
 # Decoders for the common formats (pure Rust).
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "tiff", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "tiff", "webp", "bmp", "ico", "gif", "qoi", "tga", "dds", "pnm", "hdr", "exr"] }
 png = { version = "0.18.1", default-features = false }
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
 # No nasm SIMD so the build needs only a C compiler. "unwinding" turns libjpeg errors into Rust errors.
@@ -41,6 +47,12 @@ lcms2 = "6.3.0"
 tauri-plugin-dialog = "2.9.0"
 thiserror = "2.0.21"
 rayon = "1.12.0"
+icns = { version = "0.5.0", default-features = false, features = ["pngio", "jp2io"] }
+jxl-oxide = { version = "0.12.6", default-features = false, features = ["rayon", "lcms2"] }
+resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images", "svgz"] }
+pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_latest", "thread_safe"] }
+flate2 = "1.1.11"
+libwebp-sys = "0.9.6"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
@@ -69,3 +81,9 @@ strip = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[lints.clippy]
+# Nested `if let` reads more clearly here than let-chains.
+collapsible_if = "allow"
+# Pixel loops index fixed-size chunks; `as_chunks` adds a remainder we never have.
+chunks_exact_to_as_chunks = "allow"

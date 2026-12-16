@@ -1,29 +1,51 @@
-//! JPEG, PNG, WebP and TIFF decoding through the `image` crate (pure Rust).
+//! Everything the `image` crate decodes (pure Rust): JPEG, PNG/APNG, WebP, TIFF, GIF, BMP,
+//! ICO/CUR, QOI, TGA, DDS, PNM, Radiance HDR and OpenEXR, including animation frames.
 
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, Limits};
 
-use super::{Decoded, SourceInfo, check_size, layout_of, read_metadata};
+use super::{Decoded, Frame, MAX_ANIMATION_BYTES, SourceInfo, check_size, read_metadata};
 use crate::{
+    color::Cicp,
     error::{Error, Result},
     registry::FormatId,
 };
 
-pub fn decode(bytes: &[u8], format: FormatId) -> Result<Decoded> {
-    let image_format = match format {
-        FormatId::Jpeg => image::ImageFormat::Jpeg,
-        FormatId::Png => image::ImageFormat::Png,
-        FormatId::Webp => image::ImageFormat::WebP,
-        FormatId::Tiff => image::ImageFormat::Tiff,
+/// Linear-light BT.709 primaries: what Radiance HDR and (untagged) OpenEXR pixels mean.
+pub const LINEAR_709: Cicp = Cicp { primaries: 1, transfer: 8, matrix: 0, full_range: true };
+
+fn image_format(format: FormatId) -> Result<image::ImageFormat> {
+    use image::ImageFormat as F;
+    Ok(match format {
+        FormatId::Jpeg => F::Jpeg,
+        FormatId::Png => F::Png,
+        FormatId::Webp => F::WebP,
+        FormatId::Tiff => F::Tiff,
+        FormatId::Gif => F::Gif,
+        FormatId::Bmp => F::Bmp,
+        // The ICO decoder ignores the type field, so cursors decode the same way.
+        FormatId::Ico | FormatId::Cur => F::Ico,
+        FormatId::Qoi => F::Qoi,
+        FormatId::Tga => F::Tga,
+        FormatId::Dds => F::Dds,
+        FormatId::Pnm => F::Pnm,
+        FormatId::Hdr => F::Hdr,
+        FormatId::Exr => F::OpenExr,
         other => return Err(Error::ReadUnsupported(other)),
-    };
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), image_format);
+    })
+}
+
+fn reader(bytes: &[u8], format: FormatId) -> Result<ImageReader<Cursor<&[u8]>>> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), image_format(format)?);
     let mut limits = Limits::default();
     limits.max_alloc = Some(16 * 1024 * 1024 * 1024);
     reader.limits(limits);
+    Ok(reader)
+}
 
-    let mut decoder = reader.into_decoder().map_err(|e| Error::decode(format, e))?;
+pub fn decode(bytes: &[u8], format: FormatId) -> Result<Decoded> {
+    let mut decoder = reader(bytes, format)?.into_decoder().map_err(|e| Error::decode(format, e))?;
     let (width, height) = decoder.dimensions();
     check_size(format, width, height)?;
     let mut meta = read_metadata(&mut decoder);
@@ -51,27 +73,80 @@ pub fn decode(bytes: &[u8], format: FormatId) -> Result<Decoded> {
         }
     }
 
-    let (bit_depth, float, channels, alpha, grayscale) = layout_of(&image);
-    Ok(Decoded {
-        info: SourceInfo {
-            format,
-            width,
-            height,
-            bit_depth,
-            float,
-            channels,
-            alpha,
-            grayscale,
-            cicp: None,
-            gain_map: false,
-            animated: format == FormatId::Webp && webp_is_animated(bytes),
-            cmyk,
-            decoder: "image-rs",
-            orientation,
-        },
-        image,
-        meta,
-    })
+    let frames = match format {
+        FormatId::Gif => frames(format, image::codecs::gif::GifDecoder::new(Cursor::new(bytes)), width, height)?,
+        FormatId::Png if png_is_animated(bytes) => {
+            let decoder =
+                image::codecs::png::PngDecoder::new(Cursor::new(bytes)).map_err(|e| Error::decode(format, e))?;
+            frames(format, decoder.apng(), width, height)?
+        }
+        FormatId::Webp if webp_is_animated(bytes) => {
+            frames(format, image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)), width, height)?
+        }
+        _ => Vec::new(),
+    };
+    // A single-frame GIF is a still image.
+    let frames = if frames.len() > 1 { frames } else { Vec::new() };
+    let image = match frames.first() {
+        // The first composited frame stands for the animation (APNG's default image may not
+        // even be part of it).
+        Some(first) if first.image.pixels().all(|p| p[3] == 255) => {
+            DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(first.image.clone()).to_rgb8())
+        }
+        Some(first) => DynamicImage::ImageRgba8(first.image.clone()),
+        None => image,
+    };
+
+    let mut info = SourceInfo::of(format, &image, "image-rs");
+    info.cmyk = cmyk;
+    info.orientation = orientation;
+    info.gain_map = format == FormatId::Jpeg && has_gain_map(bytes);
+    if matches!(format, FormatId::Hdr | FormatId::Exr) && info.float {
+        info.cicp = Some(LINEAR_709);
+    }
+    Ok(Decoded { info, image, meta, frames })
+}
+
+/// Composited RGBA frames, bounded in total size.
+fn frames<'a, D: AnimationDecoder<'a>>(
+    format: FormatId,
+    decoder: image::ImageResult<D>,
+    width: u32,
+    height: u32,
+) -> Result<Vec<Frame>> {
+    let decoder = decoder.map_err(|e| Error::decode(format, e))?;
+    let frame_bytes = u64::from(width) * u64::from(height) * 4;
+    let mut out = Vec::new();
+    for frame in decoder.into_frames() {
+        let frame = frame.map_err(|e| Error::decode(format, e))?;
+        if (out.len() as u64 + 1) * frame_bytes > MAX_ANIMATION_BYTES {
+            return Err(Error::decode(format, "the animation is too large to convert"));
+        }
+        let (num, den) = frame.delay().numer_denom_ms();
+        let delay_ms = (num + den / 2).checked_div(den).unwrap_or(0);
+        out.push(Frame { image: frame.into_buffer(), delay_ms });
+    }
+    Ok(out)
+}
+
+/// An `acTL` chunk before the first `IDAT` marks an animated PNG.
+pub fn png_is_animated(bytes: &[u8]) -> bool {
+    let mut at = 8;
+    while at + 8 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        match &bytes[at + 4..at + 8] {
+            b"acTL" => return true,
+            b"IDAT" => return false,
+            _ => at = at.saturating_add(12 + len),
+        }
+    }
+    false
+}
+
+/// Ultra HDR (ISO 21496-1 / Android) and Apple gain-map JPEGs announce the gain map in XMP.
+pub fn has_gain_map(bytes: &[u8]) -> bool {
+    let find = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    find(b"hdrgm:Version") || find(b"apple:photo:2020:aux:hdrgainmap")
 }
 
 /// Number of color components in the JPEG frame header (3 = YCbCr/RGB, 4 = CMYK/YCCK).

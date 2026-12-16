@@ -26,7 +26,7 @@ use crate::{
     color::{self, Cicp},
     error::{Error, Result},
     pipeline::{self, ConvertSettings},
-    registry,
+    registry::{self, FormatId},
 };
 
 pub const TILE: u32 = 256;
@@ -169,7 +169,7 @@ impl Views {
         if let Some((info, _)) = self.cached(&key) {
             return Ok(info);
         }
-        let decoded = codecs::decode(&pipeline::read(path)?)?;
+        let (_, decoded) = codecs::open(path)?;
         let hdr = is_hdr(&decoded);
         let view = build(&decoded.image, decoded.meta.icc.as_deref(), decoded.info.cicp, space);
         Ok(self.insert(key, view, hdr, None))
@@ -186,7 +186,7 @@ impl Views {
         if let Some((view, Some(stats))) = self.cached(&key) {
             return Ok(ResultView { view, stats });
         }
-        let decoded = codecs::decode(&pipeline::read(path)?)?;
+        let (_, decoded) = codecs::open(path)?;
         let (view, stats) = result(&decoded, settings, space)?;
         let view = self.insert(key, view, is_hdr(&decoded), Some(stats.clone()));
         Ok(ResultView { view, stats })
@@ -194,7 +194,7 @@ impl Views {
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    std::fs::metadata(codecs::split_page(path).0).and_then(|m| m.modified()).ok()
 }
 
 fn is_hdr(decoded: &Decoded) -> bool {
@@ -207,22 +207,26 @@ fn result(decoded: &Decoded, s: &ConvertSettings, space: DisplaySpace) -> Result
         return Err(Error::WriteUnsupported(s.format));
     }
     let lossless = target.lossless && (s.lossless || !target.lossy);
-    if lossless {
+    // Palette and icon formats change pixels even though nothing is "lossy": encode those.
+    let exact = lossless && !target.palette && !matches!(s.format, FormatId::Ico | FormatId::Icns);
+    if exact {
         // Lossless encoders reproduce the prepared pixels exactly (the round-trip tests prove
         // it), so there is no need to spend seconds encoding just to look at them.
-        let prepared = pipeline::prepare_pixels(decoded, s);
+        let prepared = pipeline::prepare_pixels(decoded, s)?;
         let meta = pipeline::prepare_metadata(decoded, &prepared, s)?;
-        let bits = pipeline::output_bit_depth(&decoded.info, s.format);
+        let bits = pipeline::output_bit_depth(&decoded.info, s.format).min(16);
         let (identical, psnr) = pipeline::compare(&decoded.image, &prepared, bits);
-        let view = build(&prepared, meta.icc.as_deref(), decoded.info.cicp, space);
+        let (icc, cicp) = pipeline::prepared_color(decoded, &meta, s);
+        let view = build(&prepared, icc.as_deref(), cicp, space);
         return Ok((view, ResultStats { encoded: false, bytes: None, identical, psnr }));
     }
-    let (bytes, prepared, _) = pipeline::encode(decoded, s)?;
-    let out = codecs::decode(&bytes)?;
-    let bits = pipeline::output_bit_depth(&decoded.info, s.format);
-    let (identical, psnr) = pipeline::compare(&prepared, &out.image, bits);
+    let encoded = pipeline::encode(decoded, s)?;
+    let out = pipeline::decode_output(&encoded.bytes, s.format)?;
+    let bits = pipeline::output_bit_depth(&decoded.info, s.format).min(16);
+    let expected = pipeline::expected_output(&encoded.prepared, s.format);
+    let (identical, psnr) = pipeline::compare(&expected, &out.image, bits);
     let view = build(&out.image, out.meta.icc.as_deref(), out.info.cicp, space);
-    Ok((view, ResultStats { encoded: true, bytes: Some(bytes.len() as u64), identical, psnr }))
+    Ok((view, ResultStats { encoded: true, bytes: Some(encoded.bytes.len() as u64), identical, psnr }))
 }
 
 fn build(img: &DynamicImage, icc: Option<&[u8]>, cicp: Option<Cicp>, space: DisplaySpace) -> View {
@@ -347,7 +351,6 @@ fn half(src: &RgbaImage) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry::FormatId;
 
     #[test]
     fn pyramid_halves_down_to_one_tile_and_averages_in_linear_light() {

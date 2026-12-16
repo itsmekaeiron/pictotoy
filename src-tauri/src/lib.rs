@@ -7,6 +7,7 @@ pub mod metadata;
 pub mod pipeline;
 pub mod preview;
 pub mod registry;
+pub mod resize;
 pub mod viewer;
 
 #[cfg(test)]

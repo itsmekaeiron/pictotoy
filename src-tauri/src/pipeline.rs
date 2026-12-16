@@ -109,6 +109,7 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
     let info = &src.info;
     let mut w = Vec::new();
     let best_alpha = Some(FormatId::Png);
+    let linear_float = info.float && info.cicp.is_some_and(|c| c.transfer == 8);
 
     if !registry::availability(s.format).write {
         w.push(warn(
@@ -139,6 +140,22 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
             None,
         ));
     }
+    if let Some(dpi) = info.rendered_dpi {
+        w.push(warn(
+            "rasterized",
+            Severity::Info,
+            format!("{} is vector artwork; it's rendered to pixels at {dpi} dpi.", registry::spec(info.format).name),
+            None,
+        ));
+    }
+    if info.format == FormatId::Raw {
+        w.push(warn(
+            "rawDeveloped",
+            Severity::Info,
+            "The raw sensor data is developed with the camera's white balance into 16-bit Rec. 2020.",
+            None,
+        ));
+    }
     if info.alpha && !target.alpha {
         let [r, g, b] = s.background;
         w.push(warn(
@@ -153,13 +170,15 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
     }
     if info.float && !target.float {
         let to = output_bit_depth(info, s.format);
-        w.push(warn(
-            "floatClamped",
-            Severity::Warn,
-            format!("32-bit float samples will be stored as {to}-bit integers; values outside 0–1 are clipped."),
-            Some(FormatId::Tiff),
-        ));
-    } else {
+        let message = if linear_float {
+            format!(
+                "This is a high-dynamic-range float image. It's stored as {to}-bit with the sRGB curve; values brighter than white are clipped (no tone mapping)."
+            )
+        } else {
+            format!("32-bit float samples will be stored as {to}-bit integers; values outside 0–1 are clipped.")
+        };
+        w.push(warn("floatClamped", Severity::Warn, message, Some(FormatId::Exr)));
+    } else if !target.bit_depths.is_empty() {
         let to = output_bit_depth(info, s.format);
         if info.bit_depth > to {
             let suggestion = if s.format == FormatId::Avif {
@@ -178,13 +197,37 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
         }
     }
     if info.animated && !target.animation {
-        w.push(warn("animationFlattened", Severity::Warn, "Only the first frame of the animation is kept.", None));
+        w.push(warn(
+            "animationFlattened",
+            Severity::Warn,
+            format!("{} can't hold animation: only the first of {} frames is kept.", target.name, info.frames),
+            Some(FormatId::Webp),
+        ));
+    }
+    if target.palette && info.format != FormatId::Gif {
+        w.push(warn(
+            "paletteReduced",
+            Severity::Warn,
+            format!(
+                "GIF holds at most 256 colors{}, so colors are reduced and gradients may band{}.",
+                if info.animated { " per frame" } else { "" },
+                if info.alpha { "; transparency becomes all-or-nothing" } else { "" }
+            ),
+            Some(if info.animated { FormatId::Webp } else { FormatId::Png }),
+        ));
+    }
+    if matches!(s.format, FormatId::Ico | FormatId::Icns) {
+        let standard = if s.format == FormatId::Ico { codecs::icons::ICO_SIZES } else { codecs::icons::ICNS_SIZES };
+        let sizes = codecs::icons::sizes_for(info.width.max(info.height), standard);
+        let list = sizes.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        let square = if info.width != info.height { " The image is centered on a transparent square." } else { "" };
+        w.push(warn("iconSizes", Severity::Info, format!("Saved as an icon at {list} px.{square}"), None));
     }
     if info.cmyk {
         w.push(warn(
             "cmyk",
             Severity::Warn,
-            "This is a CMYK JPEG. It's converted to RGB with a simple formula, so colors may shift.",
+            "This is a CMYK image. It's converted to RGB for saving, so printed-ink colors may shift.",
             None,
         ));
     }
@@ -202,7 +245,7 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
             w.push(warn(
                 "metadataDropped",
                 Severity::Warn,
-                format!("{} can't hold {} metadata yet; it will be left out.", target.name, dropped.join(" or ")),
+                format!("{} can't hold {} metadata; it will be left out.", target.name, dropped.join(" or ")),
                 Some(FormatId::Png),
             ));
         }
@@ -220,7 +263,30 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
     } else if m.exif || m.xmp {
         w.push(warn("metadataStripped", Severity::Info, "EXIF and XMP metadata will be removed.", None));
     }
-    if !m.icc && info.cicp.is_some_and(|c| c.hdr_transfer().is_none()) && s.format != FormatId::Avif {
+    let wide_source = (m.icc && !m.icc_description.as_deref().is_some_and(color::is_srgb_name))
+        || info.cicp.is_some_and(|c| !(matches!(c.primaries, 1 | 2) && matches!(c.transfer, 2 | 13)));
+    if !target.metadata.icc && s.format != FormatId::Exr && wide_source {
+        w.push(warn(
+            "colorConverted",
+            Severity::Info,
+            format!("{} can't embed a color profile, so colors are converted to sRGB.", target.name),
+            Some(FormatId::Png),
+        ));
+    }
+    if s.format == FormatId::Exr && !info.float {
+        w.push(warn(
+            "linearized",
+            Severity::Info,
+            "OpenEXR stores linear light: colors are converted to linear BT.709 floats.",
+            None,
+        ));
+    }
+    if target.metadata.icc
+        && !m.icc
+        && info.cicp.is_some_and(|c| c.hdr_transfer().is_none())
+        && s.format != FormatId::Avif
+        && !linear_float
+    {
         w.push(warn(
             "profileSynthesized",
             Severity::Info,
@@ -240,7 +306,7 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
             ),
             Some(FormatId::Png),
         ));
-    } else if !s.lossless {
+    } else if !s.lossless && target.lossy {
         w.push(warn("lossy", Severity::Info, format!("Lossy compression at quality {}.", s.quality), None));
     }
     if !s.lossless && s.format == FormatId::Webp && !info.grayscale {
@@ -254,9 +320,13 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
     w
 }
 
-/// Integer bits per channel the output will use.
+/// Integer bits per channel the output will use (32 for float-only formats).
 pub fn output_bit_depth(info: &SourceInfo, format: FormatId) -> u8 {
-    let depths = registry::spec(format).bit_depths;
+    let spec = registry::spec(format);
+    let depths = spec.bit_depths;
+    if depths.is_empty() || (info.float && spec.float) {
+        return 32;
+    }
     let want = if info.float { 16 } else { info.bit_depth };
     if format == FormatId::Avif {
         return match want {
@@ -268,23 +338,96 @@ pub fn output_bit_depth(info: &SourceInfo, format: FormatId) -> u8 {
     depths.iter().copied().filter(|&d| d >= want).min().unwrap_or(*depths.last().unwrap())
 }
 
+/// What the prepared pixels mean, for display: their ICC profile or CICP (neither = sRGB).
+pub(crate) fn prepared_color(
+    decoded: &Decoded,
+    meta: &Metadata,
+    s: &ConvertSettings,
+) -> (Option<Vec<u8>>, Option<color::Cicp>) {
+    match s.format {
+        FormatId::Exr => (None, Some(codecs::generic::LINEAR_709)),
+        _ if !registry::spec(s.format).metadata.icc => (None, None),
+        _ => (meta.icc.clone(), if meta.icc.is_some() { None } else { decoded.info.cicp }),
+    }
+}
+
+fn is_linear_float(decoded: &Decoded) -> bool {
+    decoded.info.float && decoded.info.cicp.is_some_and(|c| c.transfer == 8)
+}
+
+/// The source in sRGB, RGBA8: for targets that can't carry a profile. Untagged and sRGB-tagged
+/// sources pass through unchanged; others go through Little CMS.
+fn srgb_rgba8(decoded: &Decoded) -> image::RgbaImage {
+    let img = with_srgb_curve(decoded);
+    let cicp = if is_linear_float(decoded) { None } else { decoded.info.cicp };
+    match color::source_profile(decoded.meta.icc.as_deref(), cicp) {
+        Ok(None) | Err(_) => img.to_rgba8(),
+        Ok(Some(_)) => {
+            crate::viewer::to_display(&img, decoded.meta.icc.as_deref(), cicp, crate::viewer::DisplaySpace::Srgb)
+        }
+    }
+}
+
+/// Linear-light float sources (EXR, Radiance HDR, scRGB JPEG XR) re-encoded with the sRGB curve,
+/// so integer targets don't spend their few levels on the dark end. Other images unchanged.
+fn with_srgb_curve(decoded: &Decoded) -> std::borrow::Cow<'_, DynamicImage> {
+    use std::borrow::Cow;
+    if !is_linear_float(decoded) {
+        return Cow::Borrowed(&decoded.image);
+    }
+    let mut img = decoded.image.clone();
+    match &mut img {
+        DynamicImage::ImageRgb32F(b) => b.iter_mut().for_each(|v| *v = color::srgb_encode(*v)),
+        DynamicImage::ImageRgba32F(b) => {
+            b.chunks_exact_mut(4).for_each(|p| p[..3].iter_mut().for_each(|v| *v = color::srgb_encode(*v)))
+        }
+        _ => {}
+    }
+    Cow::Owned(img)
+}
+
+/// Linear BT.709 float, as OpenEXR expects. Out-of-gamut colors stay (as negative values).
+fn linear_709(decoded: &Decoded) -> Result<DynamicImage> {
+    let alpha = decoded.image.color().has_alpha();
+    if is_linear_float(decoded) && decoded.info.cicp.is_some_and(|c| matches!(c.primaries, 1 | 2)) {
+        return Ok(if alpha {
+            DynamicImage::ImageRgba32F(decoded.image.to_rgba32f())
+        } else {
+            DynamicImage::ImageRgb32F(decoded.image.to_rgb32f())
+        });
+    }
+    let source = color::source_profile(decoded.meta.icc.as_deref(), decoded.info.cicp)?;
+    let from = match source {
+        Some(icc) => lcms2::Profile::new_icc(&icc).map_err(|e| Error::Color(e.to_string()))?,
+        None => lcms2::Profile::new_srgb(),
+    };
+    let mut rgba = decoded.image.to_rgba32f();
+    let (w, h) = rgba.dimensions();
+    let (px, _) = rgba.as_mut().as_chunks_mut::<4>();
+    color::transform_rgba_f32(px, &from, &color::linear_709_profile()?)?;
+    let img = DynamicImage::ImageRgba32F(rgba);
+    let _ = (w, h);
+    Ok(if alpha { img } else { DynamicImage::ImageRgb32F(img.to_rgb32f()) })
+}
+
 /// Convert pixels to exactly what the encoder takes.
-pub(crate) fn prepare_pixels(decoded: &Decoded, s: &ConvertSettings) -> DynamicImage {
+pub(crate) fn prepare_pixels(decoded: &Decoded, s: &ConvertSettings) -> Result<DynamicImage> {
     use DynamicImage::*;
-    let img = &decoded.image;
+    let img = &*with_srgb_curve(decoded);
     let alpha = img.color().has_alpha();
     let gray = !img.color().has_color();
     let high = output_bit_depth(&decoded.info, s.format) > 8;
-    match s.format {
+    let integer = |img: &DynamicImage| match img {
+        ImageRgb32F(_) => ImageRgb16(img.to_rgb16()),
+        ImageRgba32F(_) => ImageRgba16(img.to_rgba16()),
+        _ => img.clone(),
+    };
+    Ok(match s.format {
         FormatId::Jpeg => {
             let flat = if alpha { flatten(img, s.background) } else { img.clone() };
             if gray { ImageLuma8(flat.to_luma8()) } else { ImageRgb8(flat.to_rgb8()) }
         }
-        FormatId::Png => match img {
-            ImageRgb32F(_) => ImageRgb16(img.to_rgb16()),
-            ImageRgba32F(_) => ImageRgba16(img.to_rgba16()),
-            _ => img.clone(),
-        },
+        FormatId::Png | FormatId::Pdf => integer(img),
         FormatId::Webp => {
             if alpha {
                 ImageRgba8(img.to_rgba8())
@@ -292,11 +435,23 @@ pub(crate) fn prepare_pixels(decoded: &Decoded, s: &ConvertSettings) -> DynamicI
                 ImageRgb8(img.to_rgb8())
             }
         }
-        FormatId::Tiff => match img {
+        FormatId::Tiff => match &decoded.image {
+            // TIFF holds float as is (no curve: the profile describes the original values).
+            ImageRgb32F(_) | ImageRgba32F(_) => decoded.image.clone(),
             ImageLumaA8(_) => ImageRgba8(img.to_rgba8()),
             ImageLumaA16(_) => ImageRgba16(img.to_rgba16()),
             _ => img.clone(),
         },
+        FormatId::Jxl => match &decoded.image {
+            ImageRgb32F(_) | ImageRgba32F(_) => decoded.image.clone(),
+            _ => img.clone(),
+        },
+        FormatId::Exr => linear_709(decoded)?,
+        FormatId::Gif | FormatId::Bmp | FormatId::Ico | FormatId::Icns | FormatId::Qoi => {
+            let rgba = srgb_rgba8(decoded);
+            let keep_alpha = alpha || matches!(s.format, FormatId::Gif | FormatId::Ico | FormatId::Icns);
+            if keep_alpha { ImageRgba8(rgba) } else { ImageRgb8(DynamicImage::ImageRgba8(rgba).to_rgb8()) }
+        }
         FormatId::Avif | FormatId::Heic => match (high, gray, alpha) {
             (false, true, false) => ImageLuma8(img.to_luma8()),
             (false, true, true) => ImageLumaA8(img.to_luma_alpha8()),
@@ -307,7 +462,34 @@ pub(crate) fn prepare_pixels(decoded: &Decoded, s: &ConvertSettings) -> DynamicI
             (true, false, false) => ImageRgb16(img.to_rgb16()),
             (true, false, true) => ImageRgba16(img.to_rgba16()),
         },
+        other => return Err(Error::WriteUnsupported(other)),
+    })
+}
+
+/// Animation frames as the target will store them (sRGB for GIF, which has no profile).
+fn prepare_frames(decoded: &Decoded, s: &ConvertSettings, prepared: &DynamicImage) -> Vec<codecs::Frame> {
+    let convert = s.format == FormatId::Gif
+        && matches!(color::source_profile(decoded.meta.icc.as_deref(), decoded.info.cicp), Ok(Some(_)));
+    if decoded.frames.is_empty() || !registry::spec(s.format).animation {
+        return codecs::anim::frames_or_still(&[], prepared);
     }
+    decoded
+        .frames
+        .iter()
+        .map(|f| codecs::Frame {
+            image: if convert {
+                crate::viewer::to_display(
+                    &DynamicImage::ImageRgba8(f.image.clone()),
+                    decoded.meta.icc.as_deref(),
+                    decoded.info.cicp,
+                    crate::viewer::DisplaySpace::Srgb,
+                )
+            } else {
+                f.image.clone()
+            },
+            delay_ms: f.delay_ms,
+        })
+        .collect()
 }
 
 /// Composite over a solid background at 16-bit precision.
@@ -332,7 +514,14 @@ pub(crate) fn prepare_metadata(decoded: &Decoded, prepared: &DynamicImage, s: &C
     // ICC: always kept when the target can hold it.
     let mut icc = src.icc.clone();
     if icc.is_none() && s.format != FormatId::Avif {
-        if let Some(cicp) = decoded.info.cicp {
+        if let Some(mut cicp) = decoded.info.cicp {
+            if is_linear_float(decoded) {
+                // Integer and JPEG XL targets got the sRGB curve applied; float TIFF/JXL keep linear.
+                let float_out = matches!(prepared, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
+                if !float_out {
+                    cicp.transfer = 13;
+                }
+            }
             icc = color::icc_from_cicp(cicp)?;
         }
     }
@@ -376,14 +565,40 @@ pub(crate) fn prepare_metadata(decoded: &Decoded, prepared: &DynamicImage, s: &C
     Ok(out)
 }
 
-pub fn encode(decoded: &Decoded, s: &ConvertSettings) -> Result<(Vec<u8>, DynamicImage, Metadata)> {
-    let prepared = prepare_pixels(decoded, s);
+/// The encoded file, the pixels it was made from and the metadata written into it.
+pub struct Encoded {
+    pub bytes: Vec<u8>,
+    pub prepared: DynamicImage,
+    pub meta: Metadata,
+    /// Frames written (1 for a still image).
+    pub frames: u32,
+}
+
+pub fn encode(decoded: &Decoded, s: &ConvertSettings) -> Result<Encoded> {
+    let prepared = prepare_pixels(decoded, s)?;
     let meta = prepare_metadata(decoded, &prepared, s)?;
     let quality = s.quality.clamp(1, 100);
+    let animated = !decoded.frames.is_empty() && registry::spec(s.format).animation;
+    let mut frames = 1;
     let bytes = match s.format {
         FormatId::Jpeg => codecs::jpeg::encode(&prepared, &meta, quality)?,
+        FormatId::Png if animated => {
+            let f = prepare_frames(decoded, s, &prepared);
+            frames = f.len() as u32;
+            codecs::anim::encode_apng(&f, &meta)?
+        }
         FormatId::Png => codecs::png::encode(&prepared, &meta)?,
+        FormatId::Webp if animated => {
+            let f = prepare_frames(decoded, s, &prepared);
+            frames = f.len() as u32;
+            codecs::anim::encode_webp(&f, &meta, s.lossless, quality)?
+        }
         FormatId::Webp => codecs::webp::encode(&prepared, &meta, s.lossless, quality)?,
+        FormatId::Gif => {
+            let f = prepare_frames(decoded, s, &prepared);
+            frames = f.len() as u32;
+            codecs::anim::encode_gif(&f)?
+        }
         FormatId::Tiff => codecs::tiff::encode(&prepared, &meta)?,
         FormatId::Avif => codecs::heif::encode_avif(
             &prepared,
@@ -395,9 +610,43 @@ pub fn encode(decoded: &Decoded, s: &ConvertSettings) -> Result<(Vec<u8>, Dynami
                 bit_depth: output_bit_depth(&decoded.info, s.format),
             },
         )?,
-        FormatId::Heic => return Err(Error::WriteUnsupported(FormatId::Heic)),
+        FormatId::Jxl => {
+            codecs::jxl::encode(&prepared, &meta, &codecs::jxl::JxlOptions { lossless: s.lossless, quality })?
+        }
+        FormatId::Bmp => codecs::simple::encode_bmp(&prepared)?,
+        FormatId::Qoi => codecs::simple::encode_qoi(&prepared)?,
+        FormatId::Exr => codecs::simple::encode_exr(&prepared)?,
+        FormatId::Ico => codecs::icons::encode_ico(&prepared)?,
+        FormatId::Icns => codecs::icons::encode_icns(&prepared)?,
+        FormatId::Pdf => {
+            codecs::pdf::encode(&prepared, &meta, &codecs::pdf::PdfOptions { lossless: s.lossless, quality })?
+        }
+        other => return Err(Error::WriteUnsupported(other)),
     };
-    Ok((bytes, prepared, meta))
+    Ok(Encoded { bytes, prepared, meta, frames })
+}
+
+/// Decode an encoder's output the way Verify should see it. PDFs are read back directly (the
+/// stored image, not a re-rendered page).
+pub fn decode_output(bytes: &[u8], format: FormatId) -> Result<Decoded> {
+    match format {
+        FormatId::Pdf => codecs::pdf::read_own(bytes),
+        _ => codecs::decode(bytes),
+    }
+}
+
+/// What a correct decode of the output should equal: icons hold resized renditions, whose
+/// largest is what decoders return.
+pub fn expected_output(prepared: &DynamicImage, format: FormatId) -> std::borrow::Cow<'_, DynamicImage> {
+    use std::borrow::Cow;
+    let standard = match format {
+        FormatId::Ico => codecs::icons::ICO_SIZES,
+        FormatId::Icns => codecs::icons::ICNS_SIZES,
+        _ => return Cow::Borrowed(prepared),
+    };
+    let square = crate::resize::pad_square(&prepared.to_rgba8());
+    let side = *codecs::icons::sizes_for(square.width(), standard).last().unwrap();
+    Cow::Owned(DynamicImage::ImageRgba8(crate::resize::lanczos(&square, side, side)))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -416,7 +665,8 @@ pub struct VerifyReport {
     pub channels: u8,
     pub alpha: bool,
     pub icc: Kept,
-    /// The output's profile is byte-identical to the one we meant to embed.
+    /// The output's profile is the one we meant to embed: byte-identical, or an equivalent that
+    /// renders every color the same (JPEG XL may store a standard profile as an enumeration).
     pub icc_identical: bool,
     pub icc_description: Option<String>,
     pub exif: Kept,
@@ -427,6 +677,8 @@ pub struct VerifyReport {
     /// Peak signal-to-noise ratio of the output against the encoded pixels (dB); None if identical.
     pub psnr: Option<f64>,
     pub decoder: &'static str,
+    /// Animation frames in the source and in the output, when the source is animated.
+    pub frames: Option<[u32; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -442,20 +694,25 @@ pub struct ConvertReport {
     pub elapsed_ms: u64,
 }
 
-pub fn verify(output: &[u8], prepared: &DynamicImage, written: &Metadata, src: &Decoded) -> Result<VerifyReport> {
-    let out = codecs::decode(output)?;
+pub fn verify(encoded: &Encoded, src: &Decoded, format: FormatId) -> Result<VerifyReport> {
+    let out = decode_output(&encoded.bytes, format)?;
     let bits = out.info.bit_depth.min(16);
-    let (identical, psnr) = compare(prepared, &out.image, bits);
+    let expected = expected_output(&encoded.prepared, format);
+    let (identical, psnr) = compare(&expected, &out.image, bits);
     let src_meta = src.meta.summary();
     let out_meta = out.meta.summary();
+    let profile_kept = |d: &Decoded, m: &MetadataSummary| m.icc || d.info.cicp.is_some();
     Ok(VerifyReport {
         width: out.info.width,
         height: out.info.height,
         bit_depth: out.info.bit_depth,
         channels: out.info.channels,
         alpha: out.info.alpha,
-        icc: Kept { source: src_meta.icc || src.info.cicp.is_some(), output: out_meta.icc || out.info.cicp.is_some() },
-        icc_identical: written.icc == out.meta.icc,
+        icc: Kept { source: profile_kept(src, &src_meta), output: profile_kept(&out, &out_meta) },
+        icc_identical: match (&encoded.meta.icc, &out.meta.icc) {
+            (Some(a), Some(b)) => color::equivalent(a, b),
+            (a, b) => a == b,
+        },
         icc_description: out_meta.icc_description,
         exif: Kept { source: src_meta.exif, output: out_meta.exif },
         xmp: Kept { source: src_meta.xmp, output: out_meta.xmp },
@@ -463,6 +720,7 @@ pub fn verify(output: &[u8], prepared: &DynamicImage, written: &Metadata, src: &
         pixels_identical: identical,
         psnr,
         decoder: out.info.decoder,
+        frames: src.info.animated.then_some([src.info.frames, out.info.frames]),
     })
 }
 
@@ -515,7 +773,15 @@ pub fn output_path(
     o: &OutputSettings,
     claimed: &Mutex<HashSet<PathBuf>>,
 ) -> Result<Option<Target>> {
-    let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    // One page of a document gets the page number in its name: "report-p3".
+    let (file, page) = codecs::split_page(source);
+    let source = file.as_path();
+    let base = source.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let stem_owned = match page {
+        Some(p) => format!("{base}-p{p}"),
+        None => base.to_string(),
+    };
+    let stem = stem_owned.as_str();
     let spec = registry::spec(s.format);
     let mut name = o
         .template
@@ -638,9 +904,12 @@ pub fn convert(source: &Path, s: &ConvertSettings, o: &OutputSettings) -> Result
 pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &Context) -> Result<ConvertReport> {
     let started = Instant::now();
     (cx.checkpoint)(Stage::Reading)?;
-    let bytes = read(source)?;
+    let (file, _) = codecs::split_page(source);
+    let bytes = read(&file)?;
     (cx.checkpoint)(Stage::Decoding)?;
-    let decoded = codecs::decode(&bytes)?;
+    let (_, page) = codecs::split_page(source);
+    let opts = codecs::DecodeOptions { hint: registry::from_extension(&file), page: page.map_or(0, |p| p - 1) };
+    let decoded = codecs::decode_with(&bytes, &opts)?;
     let inspection = inspect_decoded(&decoded, &bytes);
     let warnings = plan(&inspection, s);
     if let Some(block) = warnings.iter().find(|w| w.severity == Severity::Block) {
@@ -660,16 +929,16 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
     };
     let finish = || -> Result<(Vec<u8>, Option<VerifyReport>)> {
         (cx.checkpoint)(Stage::Encoding)?;
-        let (encoded, prepared, written) = encode(&decoded, s)?;
+        let encoded = encode(&decoded, s)?;
         let verify = if s.verify {
             (cx.checkpoint)(Stage::Verifying)?;
-            Some(verify(&encoded, &prepared, &written, &decoded)?)
+            Some(verify(&encoded, &decoded, s.format)?)
         } else {
             None
         };
         (cx.checkpoint)(Stage::Writing)?;
-        write_atomic(&target, &encoded)?;
-        Ok((encoded, verify))
+        write_atomic(&target, &encoded.bytes)?;
+        Ok((encoded.bytes, verify))
     };
     let (encoded, verify) = finish().inspect_err(|_| {
         // Free the name for a retry; nothing was written under it.

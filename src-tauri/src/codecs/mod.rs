@@ -2,15 +2,25 @@
 //! sample type (8/16-bit or float, never quietly reduced), plus metadata and facts about the
 //! source that the planner needs to warn about anything a target can't hold.
 
+pub mod anim;
 pub mod generic;
 pub mod heif;
+pub mod icons;
 pub mod jpeg;
+pub mod jxl;
 pub mod os_heic;
+pub mod pdf;
 pub mod png;
+pub mod psd;
+pub mod raw;
+pub mod simple;
+pub mod svg;
 pub mod tiff;
 pub mod webp;
 
-use image::{DynamicImage, ImageDecoder};
+use std::path::{Path, PathBuf};
+
+use image::{DynamicImage, ImageDecoder, RgbaImage};
 use serde::Serialize;
 
 use crate::{
@@ -44,6 +54,45 @@ pub struct SourceInfo {
     pub decoder: &'static str,
     /// EXIF orientation of the source, already applied to `Decoded::image`.
     pub orientation: u16,
+    /// Number of animation frames (1 for a still image).
+    pub frames: u32,
+    /// Pages in the source document (PDF), when it has more than one.
+    pub pages: Option<u32>,
+    /// Vector sources (SVG, PDF) are rasterized at this resolution.
+    pub rendered_dpi: Option<u16>,
+}
+
+impl SourceInfo {
+    /// Facts about a still image, read off its decoded buffer.
+    pub fn of(format: FormatId, image: &DynamicImage, decoder: &'static str) -> Self {
+        let (bit_depth, float, channels, alpha, grayscale) = layout_of(image);
+        SourceInfo {
+            format,
+            width: image.width(),
+            height: image.height(),
+            bit_depth,
+            float,
+            channels,
+            alpha,
+            grayscale,
+            cicp: None,
+            gain_map: false,
+            animated: false,
+            cmyk: false,
+            decoder,
+            orientation: 1,
+            frames: 1,
+            pages: None,
+            rendered_dpi: None,
+        }
+    }
+}
+
+/// One fully composited animation frame.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub image: RgbaImage,
+    pub delay_ms: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -52,19 +101,79 @@ pub struct Decoded {
     pub image: DynamicImage,
     pub meta: Metadata,
     pub info: SourceInfo,
+    /// All frames of an animation, composited, in order; empty for a still image. `image` is
+    /// the first frame at its full precision.
+    pub frames: Vec<Frame>,
 }
 
+impl Decoded {
+    pub fn still(format: FormatId, image: DynamicImage, meta: Metadata, decoder: &'static str) -> Self {
+        Decoded { info: SourceInfo::of(format, &image, decoder), image, meta, frames: Vec::new() }
+    }
+}
+
+/// Vector formats are rasterized at this resolution.
+pub const RASTER_DPI: u16 = 300;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DecodeOptions {
+    /// The format the file name suggests: decides between formats that share a container
+    /// (camera raws are TIFF files) and identifies formats without a signature (TGA).
+    pub hint: Option<FormatId>,
+    /// Zero-based page of a multi-page document.
+    pub page: u32,
+}
+
+/// Decode bytes whose format is identified by their signature alone (encoder output, tests).
 pub fn decode(bytes: &[u8]) -> Result<Decoded> {
-    let format = registry::sniff(bytes).ok_or(Error::UnknownFormat)?;
+    decode_with(bytes, &DecodeOptions::default())
+}
+
+pub fn decode_with(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
+    let format = registry::identify(bytes, opts.hint).ok_or(Error::UnknownFormat)?;
     if !registry::availability(format).read {
         return Err(Error::ReadUnsupported(format));
     }
     let mut decoded = match format {
         FormatId::Heic | FormatId::Avif => heif::decode_with_os_first(bytes, format)?,
+        FormatId::Jxl => jxl::decode(bytes)?,
+        FormatId::Icns => icons::decode_icns(bytes)?,
+        FormatId::Psd => psd::decode(bytes)?,
+        FormatId::Svg => svg::decode(bytes)?,
+        FormatId::Pdf => pdf::decode(bytes, opts.page)?,
+        FormatId::Raw => raw::decode(bytes)?,
+        FormatId::Jxr => os_heic::decode_jxr(bytes)?,
         _ => generic::decode(bytes, format)?,
     };
     finish(&mut decoded);
     Ok(decoded)
+}
+
+/// A queue entry names a file, or one page of a document as `file.pdf#page=3` (1-based).
+pub fn split_page(path: &Path) -> (PathBuf, Option<u32>) {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return (path.to_path_buf(), None) };
+    if let Some((file, page)) = name.rsplit_once("#page=") {
+        if let Ok(page) = page.parse::<u32>() {
+            if page >= 1 {
+                return (path.with_file_name(file), Some(page));
+            }
+        }
+    }
+    (path.to_path_buf(), None)
+}
+
+pub fn page_path(file: &Path, page: u32) -> PathBuf {
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("document");
+    file.with_file_name(format!("{name}#page={page}"))
+}
+
+/// Read and decode a queue entry (see [`split_page`]). Returns the file's bytes too.
+pub fn open(path: &Path) -> Result<(Vec<u8>, Decoded)> {
+    let (file, page) = split_page(path);
+    let bytes = crate::pipeline::read(&file)?;
+    let opts = DecodeOptions { hint: registry::from_extension(&file), page: page.map_or(0, |p| p - 1) };
+    let decoded = decode_with(&bytes, &opts)?;
+    Ok((bytes, decoded))
 }
 
 /// Shared post-processing: make pixels upright and normalize metadata to match.
@@ -81,7 +190,14 @@ fn finish(decoded: &mut Decoded) {
     }
     decoded.info.width = decoded.image.width();
     decoded.info.height = decoded.image.height();
+    if !decoded.frames.is_empty() {
+        decoded.info.frames = decoded.frames.len() as u32;
+        decoded.info.animated = decoded.frames.len() > 1;
+    }
 }
+
+/// Upper bound on the decoded size of all frames of an animation together.
+pub const MAX_ANIMATION_BYTES: u64 = 4 << 30;
 
 pub fn check_size(format: FormatId, width: u32, height: u32) -> Result<()> {
     if width == 0 || height == 0 {
