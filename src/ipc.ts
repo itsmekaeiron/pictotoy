@@ -115,11 +115,25 @@ export type ConvertReport = {
 
 export type UiError = { code: string; message: string; detail: string };
 
-export type ItemResult =
-  | { status: "done"; report: ConvertReport }
-  | { status: "failed"; path: string; error: UiError };
+export type Stage = "reading" | "decoding" | "encoding" | "verifying" | "writing";
 
-export type ItemEvent = { index: number; total: number; result: ItemResult };
+export type ItemState =
+  | { state: "running"; stage: Stage; progress: number }
+  | { state: "paused" }
+  | { state: "done"; report: ConvertReport }
+  | { state: "failed"; error: UiError }
+  | { state: "cancelled" };
+
+export type ItemEvent = { batchId: number; index: number; path: string } & ItemState;
+
+export type BatchSummary = {
+  batchId: number;
+  done: number;
+  skipped: number;
+  failed: number;
+  cancelled: number;
+  elapsedMs: number;
+};
 
 /** Rust errors arrive as UiError; anything else (IPC failure) is wrapped to the same shape. */
 export function toUiError(error: unknown): UiError {
@@ -142,8 +156,15 @@ export const ipc = {
     const type = view[0] === 0x89 ? "image/png" : "image/jpeg";
     return URL.createObjectURL(new Blob([view], { type }));
   },
-  convert: (paths: string[], settings: ConvertSettings, output: OutputSettings) =>
-    invoke<ItemResult[]>("convert", { paths, settings, output }),
-  onConvertItem: (handler: (event: ItemEvent) => void): Promise<UnlistenFn> =>
-    listen<ItemEvent>("convert://item", (event) => handler(event.payload)),
+  /** Queues a batch and returns its id at once; progress arrives through the listeners below. */
+  startBatch: (paths: string[], settings: ConvertSettings, output: OutputSettings) =>
+    invoke<number>("start_batch", { paths, settings, output }),
+  pauseBatch: (id: number) => invoke<void>("pause_batch", { id }),
+  resumeBatch: (id: number) => invoke<void>("resume_batch", { id }),
+  /** Cancels the whole batch, or only `paths` in it. */
+  cancelBatch: (id: number, paths?: string[]) => invoke<void>("cancel_batch", { id, paths: paths ?? null }),
+  onBatchItem: (handler: (event: ItemEvent) => void): Promise<UnlistenFn> =>
+    listen<ItemEvent>("batch://item", (event) => handler(event.payload)),
+  onBatchFinished: (handler: (summary: BatchSummary) => void): Promise<UnlistenFn> =>
+    listen<BatchSummary>("batch://finished", (event) => handler(event.payload)),
 };

@@ -272,7 +272,9 @@
 .queue-list {
   display: grid;
   gap: var(--space-1);
+  margin: 0;
   padding: 0 var(--space-2);
+  list-style: none;
 }
 
 .queue-item {
@@ -282,6 +284,23 @@
   min-width: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-small);
+  background: var(--surface-panel);
+  touch-action: none;
+  user-select: none;
+}
+
+.queue-item .progress-track {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-half);
+  left: var(--space-2);
+}
+
+.queue-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-half);
+  margin-right: var(--space-1);
 }
 
 .queue-item.is-selected {
@@ -339,16 +358,73 @@
   font-variant-numeric: tabular-nums;
 }
 
-.queue-remove {
+.queue-actions .icon-button {
   width: var(--size-control-sm);
   height: var(--size-control-sm);
-  margin-right: var(--space-1);
+}
+
+.queue-remove {
   opacity: 0;
 }
 
 .queue-item:hover .queue-remove,
+.queue-item.is-selected .queue-remove,
 .queue-remove:focus-visible {
   opacity: 1;
+}
+
+.icon-button:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* Progress */
+.progress-track {
+  height: var(--space-half);
+  overflow: hidden;
+  border-radius: var(--radius-small);
+  background: var(--surface-muted);
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.progress-track.is-muted .progress-fill {
+  background: var(--text-tertiary);
+}
+
+.run-status {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.run-status > .progress-track {
+  height: var(--space-1);
+}
+
+.run-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--size-control);
+}
+
+.run-label {
+  color: var(--text-secondary);
+  font-size: var(--type-small);
+}
+
+.run-controls {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.run-status .text-button {
+  justify-self: start;
 }
 
 .queue-footer {
@@ -431,11 +507,6 @@
   background-size: var(--checker) var(--checker);
 }
 
-.preview-canvas.is-drag-over {
-  outline: 2px solid var(--accent);
-  outline-offset: calc(var(--space-half) * -1);
-}
-
 .preview-image {
   display: block;
   max-width: 100%;
@@ -497,6 +568,11 @@
   position: absolute;
   z-index: 2;
   inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  box-shadow:
+    inset 0 0 0 2px var(--accent),
+    inset 0 0 var(--space-8) color-mix(in srgb, var(--accent) 24%, transparent);
   pointer-events: none;
 }
 

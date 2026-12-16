@@ -1,4 +1,4 @@
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, Reorder, motion, useReducedMotion, useSpring as useSpringValue } from "motion/react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -10,19 +10,25 @@ import {
   CheckCircle2,
   ChevronDown,
   CircleAlert,
+  Clock,
   FileImage,
   FolderOpen,
   FolderPlus,
   ImagePlus,
   Info,
+  ListX,
   Loader2,
+  Pause,
+  Play,
+  RotateCcw,
+  Square,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import "./App.css";
-import { inDesktopApp, ipc, type FormatEntry, type Inspection, type Warning } from "./ipc";
-import { useSpring } from "./motion";
-import { useWorkspaceStore, type QueueItem } from "./store";
+import { inDesktopApp, ipc, type FormatEntry, type Inspection, type Stage, type Warning } from "./ipc";
+import { springs, useSpring } from "./motion";
+import { isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
 
 const PLATFORM = detectPlatform();
@@ -51,15 +57,19 @@ async function pickFolder() {
   return typeof picked === "string" ? [picked] : [];
 }
 
+/** True when a key press belongs to a text field or control rather than to the app. */
+function isTyping(event: KeyboardEvent) {
+  const target = event.target as HTMLElement;
+  return ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName) || target.isContentEditable;
+}
+
 function App() {
   const formats = useWorkspaceStore((s) => s.formats);
-  const loadFormats = useWorkspaceStore((s) => s.loadFormats);
+  const init = useWorkspaceStore((s) => s.init);
   const addPaths = useWorkspaceStore((s) => s.addPaths);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  useEffect(() => {
-    if (inDesktopApp) void loadFormats();
-  }, [loadFormats]);
+  useEffect(() => (inDesktopApp ? init() : undefined), [init]);
 
   // Native drag-and-drop: the webview hands us real file paths (folders included).
   useEffect(() => {
@@ -89,9 +99,28 @@ function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o") {
+      const store = useWorkspaceStore.getState();
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === "o") {
         event.preventDefault();
         void (event.shiftKey ? browseFolder() : browseFiles());
+        return;
+      }
+      if (isTyping(event)) return;
+      if (mod && key === "z" && !event.shiftKey) {
+        event.preventDefault();
+        store.undo();
+      } else if ((event.key === "Delete" || event.key === "Backspace") && store.selectedId) {
+        event.preventDefault();
+        store.removeItem(store.selectedId);
+      } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        const delta = event.key === "ArrowUp" ? -1 : 1;
+        if (event.altKey) store.moveSelected(delta);
+        else store.selectAdjacent(delta);
+      } else if (event.key === "Escape" && store.batchIds.length > 0) {
+        store.cancelAll();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -119,19 +148,58 @@ function App() {
   );
 }
 
+/** A thin bar whose fill follows `value` (0–1) on a spring, so stage jumps glide instead of snapping. */
+function ProgressBar({ value, label, muted }: { value: number; label: string; muted?: boolean }) {
+  const reduced = useReducedMotion();
+  const { stiffness, damping } = springs.smooth;
+  const scaleX = useSpringValue(value, { stiffness, damping });
+  useEffect(() => {
+    if (reduced) scaleX.jump(value);
+    else scaleX.set(value);
+  }, [value, reduced, scaleX]);
+  return (
+    <div
+      className={`progress-track${muted ? " is-muted" : ""}`}
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(value * 100)}
+    >
+      <motion.div className="progress-fill" style={{ scaleX, originX: 0 }} />
+    </div>
+  );
+}
+
+const STAGE_LABEL: Record<Stage, string> = {
+  reading: "Reading",
+  decoding: "Decoding",
+  encoding: "Encoding",
+  verifying: "Verifying",
+  writing: "Saving",
+};
+
 function StatusIcon({ item }: { item: QueueItem }) {
   const blocked = item.warnings.some((w) => w.severity === "block");
   switch (item.status) {
     case "inspecting":
+      return <Loader2 size={14} className="spin status-busy" aria-label="Reading" />;
+    case "queued":
+      return <Clock size={14} className="status-muted" aria-label="Waiting" />;
     case "converting":
-      return <Loader2 size={14} className="spin status-busy" aria-label={item.status === "converting" ? "Converting" : "Reading"} />;
+      return item.paused ? (
+        <Pause size={14} className="status-muted" aria-label="Paused" />
+      ) : (
+        <Loader2 size={14} className="spin status-busy" aria-label="Converting" />
+      );
     case "done":
       return <CheckCircle2 size={14} className="status-ok" aria-label="Converted" />;
     case "failed":
     case "unreadable":
       return <CircleAlert size={14} className="status-error" aria-label="Failed" />;
     case "skipped":
-      return <Ban size={14} className="status-muted" aria-label="Skipped" />;
+    case "cancelled":
+      return <Ban size={14} className="status-muted" aria-label={item.status === "skipped" ? "Skipped" : "Cancelled"} />;
     default:
       if (blocked) return <Ban size={14} className="status-error" aria-label="Can't convert with these settings" />;
       if (item.warnings.some((w) => w.severity === "warn"))
@@ -140,13 +208,111 @@ function StatusIcon({ item }: { item: QueueItem }) {
   }
 }
 
-function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; onBrowseFolder: () => void }) {
-  const items = useWorkspaceStore((s) => s.items);
-  const selectedId = useWorkspaceStore((s) => s.selectedId);
+function metaLine(item: QueueItem, paused: boolean) {
+  const size = item.inspection
+    ? `${item.inspection.info.width} × ${item.inspection.info.height} · ${formatBytes(item.inspection.fileSize)}`
+    : "";
+  switch (item.status) {
+    case "inspecting":
+      return "Reading…";
+    case "unreadable":
+      return item.error?.message ?? "Can't be read";
+    case "queued":
+      return paused ? "Paused" : "Waiting";
+    case "converting":
+      return item.paused ? "Paused" : `${STAGE_LABEL[item.stage ?? "reading"]}…`;
+    case "done":
+      return item.report ? `Saved · ${formatBytes(item.report.bytesOut)}` : "Saved";
+    case "skipped":
+      return "Skipped: a file with that name exists";
+    case "failed":
+      return item.error?.message ?? "Failed";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return size;
+  }
+}
+
+function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number; onDragStart: () => void }) {
+  const selected = useWorkspaceStore((s) => s.selectedId === item.id);
+  const paused = useWorkspaceStore((s) => s.paused);
   const removeItem = useWorkspaceStore((s) => s.removeItem);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
+  const retry = useWorkspaceStore((s) => s.retry);
   const reduced = useReducedMotion();
   const snappy = useSpring("snappy");
+  const smooth = useSpring("smooth");
+  const active = isActive(item);
+  const canRetry = (item.status === "failed" || item.status === "cancelled") && !!item.inspection;
+
+  return (
+    <Reorder.Item
+      value={item}
+      id={item.id}
+      onDragStart={onDragStart}
+      // New files fly in from the canvas side; a small per-row delay lets a drop read as a stream.
+      initial={reduced ? { opacity: 0 } : { opacity: 0, x: 48, scale: 0.97 }}
+      animate={{ opacity: 1, x: 0, scale: 1, transition: { ...smooth, delay: reduced ? 0 : Math.min(index, 12) * 0.02 } }}
+      exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, height: 0, transition: snappy }}
+      whileDrag={reduced ? undefined : { scale: 1.02 }}
+      transition={snappy}
+      className={`queue-item${selected ? " is-selected" : ""}${item.status === "failed" || item.status === "unreadable" ? " is-failed" : ""}`}
+    >
+      <button
+        type="button"
+        className="queue-item-main"
+        onClick={() => selectItem(item.id)}
+        aria-pressed={selected}
+        title={item.path}
+      >
+        {item.thumbUrl ? (
+          <img className="queue-thumbnail" src={item.thumbUrl} alt="" draggable={false} />
+        ) : (
+          <span className="queue-thumbnail" aria-hidden="true" />
+        )}
+        <span className="queue-file-copy">
+          <span className="queue-file-name">{item.name}</span>
+          <span className="queue-file-meta" title={item.error?.detail}>
+            {metaLine(item, paused)}
+          </span>
+        </span>
+        <span className="queue-status">
+          <StatusIcon item={item} />
+        </span>
+      </button>
+      <div className="queue-actions">
+        {canRetry && (
+          <button
+            className="icon-button"
+            type="button"
+            onClick={() => void retry([item.id])}
+            aria-label={`Retry ${item.name}`}
+            title="Retry"
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+          </button>
+        )}
+        <button
+          className="icon-button queue-remove"
+          type="button"
+          onClick={() => removeItem(item.id)}
+          aria-label={`${active ? "Cancel and remove" : "Remove"} ${item.name}`}
+          title={active ? "Cancel and remove" : "Remove from queue"}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
+      </div>
+      {active && <ProgressBar value={item.progress ?? 0} label={`${item.name} progress`} muted={paused || item.paused} />}
+    </Reorder.Item>
+  );
+}
+
+function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; onBrowseFolder: () => void }) {
+  const items = useWorkspaceStore((s) => s.items);
+  const reorder = useWorkspaceStore((s) => s.reorder);
+  const beginReorder = useWorkspaceStore((s) => s.beginReorder);
+  const clearQueue = useWorkspaceStore((s) => s.clearQueue);
 
   return (
     <aside className="queue-panel" aria-label="File queue">
@@ -158,6 +324,17 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
           </h1>
         </div>
         <div className="heading-actions">
+          <Hint label={`Clear queue (${MOD}Z to undo)`}>
+            <button
+              className="icon-button"
+              type="button"
+              onClick={clearQueue}
+              disabled={items.length === 0}
+              aria-label="Clear queue"
+            >
+              <ListX size={16} aria-hidden="true" />
+            </button>
+          </Hint>
           <Hint label={`Add folder (${MOD}Shift+O)`}>
             <button className="icon-button" type="button" onClick={onBrowseFolder} aria-label="Add folder">
               <FolderPlus size={16} aria-hidden="true" />
@@ -171,7 +348,7 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
         </div>
       </div>
 
-      <div className="queue-content">
+      <motion.div className="queue-content" layoutScroll>
         {items.length === 0 ? (
           <div className="queue-empty">
             <div className="empty-icon">
@@ -185,60 +362,21 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
             </button>
           </div>
         ) : (
-          <div className="queue-list" role="list" aria-label="Queued images">
+          <Reorder.Group
+            axis="y"
+            values={items}
+            onReorder={reorder}
+            className="queue-list"
+            aria-label="Queued images. Drag or press Alt+Arrow keys to reorder."
+          >
             <AnimatePresence initial={false}>
-              {items.map((item) => (
-                <motion.div
-                  key={item.id}
-                  role="listitem"
-                  layout={!reduced}
-                  initial={reduced ? false : { opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, height: 0 }}
-                  transition={snappy}
-                  className={`queue-item${selectedId === item.id ? " is-selected" : ""}`}
-                >
-                  <button
-                    type="button"
-                    className="queue-item-main"
-                    onClick={() => selectItem(item.id)}
-                    aria-pressed={selectedId === item.id}
-                    title={item.path}
-                  >
-                    {item.thumbUrl ? (
-                      <img className="queue-thumbnail" src={item.thumbUrl} alt="" />
-                    ) : (
-                      <span className="queue-thumbnail" aria-hidden="true" />
-                    )}
-                    <span className="queue-file-copy">
-                      <span className="queue-file-name">{item.name}</span>
-                      <span className="queue-file-meta">
-                        {item.inspection
-                          ? `${item.inspection.info.width} × ${item.inspection.info.height} · ${formatBytes(item.inspection.fileSize)}`
-                          : item.status === "unreadable"
-                            ? "Can't be read"
-                            : "Reading…"}
-                      </span>
-                    </span>
-                    <span className="queue-status">
-                      <StatusIcon item={item} />
-                    </span>
-                  </button>
-                  <button
-                    className="queue-remove icon-button"
-                    type="button"
-                    onClick={() => removeItem(item.id)}
-                    aria-label={`Remove ${item.name}`}
-                    title="Remove from queue"
-                  >
-                    <X size={14} aria-hidden="true" />
-                  </button>
-                </motion.div>
+              {items.map((item, index) => (
+                <QueueRow key={item.id} item={item} index={index} onDragStart={beginReorder} />
               ))}
             </AnimatePresence>
-          </div>
+          </Reorder.Group>
         )}
-      </div>
+      </motion.div>
 
       <div className="queue-footer">
         <button className="subtle-button" type="button" onClick={onBrowseFiles}>
@@ -258,6 +396,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   const reduced = useReducedMotion();
   const smooth = useSpring("smooth");
   const snappy = useSpring("snappy");
+  const gentle = useSpring("gentle");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const path = item?.inspection ? item.path : null;
@@ -305,7 +444,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
       </div>
 
       <motion.div
-        className={`preview-canvas${isDragOver ? " is-drag-over" : ""}`}
+        className="preview-canvas"
         animate={isDragOver && !reduced ? { scale: 1.008 } : { scale: 1 }}
         transition={smooth}
       >
@@ -340,7 +479,13 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
             </button>
           </div>
         )}
-        {isDragOver && <div className="drop-overlay" aria-hidden="true" />}
+        <motion.div
+          className="drop-overlay"
+          aria-hidden="true"
+          initial={false}
+          animate={{ opacity: isDragOver ? 1 : 0 }}
+          transition={gentle}
+        />
       </motion.div>
 
       <div className="preview-caption">
@@ -427,16 +572,13 @@ function Inspector() {
   const selected = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
   const settings = useWorkspaceStore((s) => s.settings);
   const output = useWorkspaceStore((s) => s.output);
-  const converting = useWorkspaceStore((s) => s.converting);
   const setFormat = useWorkspaceStore((s) => s.setFormat);
   const updateSettings = useWorkspaceStore((s) => s.updateSettings);
   const updateOutput = useWorkspaceStore((s) => s.updateOutput);
-  const convert = useWorkspaceStore((s) => s.convert);
 
   const spec = formats.find((f) => f.id === settings.format);
   const writable = formats.filter((f) => f.write);
   const unwritable = formats.filter((f) => !f.write);
-  const runnable = items.filter((i) => i.inspection && !i.warnings.some((w) => w.severity === "block"));
   const blocked = items.filter((i) => i.warnings.some((w) => w.severity === "block"));
   const lossy = spec ? !spec.lossless || !settings.lossless : false;
 
@@ -455,18 +597,6 @@ function Inspector() {
     const dir = await open({ directory: true, multiple: false });
     if (typeof dir === "string") updateOutput({ dir });
   };
-
-  // Enter converts (unless typing in a field).
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
-      if (event.key === "Enter" && !["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(target.tagName)) {
-        if (!converting && runnable.length) void convert();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
 
   return (
     <aside className="inspector-panel" aria-label="Conversion settings">
@@ -666,14 +796,129 @@ function Inspector() {
               : "Some images will lose detail. Select one to see what changes."}
           </p>
         )}
-        <button className="convert-button" type="button" disabled={converting || runnable.length === 0} onClick={() => void convert()}>
-          {converting ? <Loader2 size={16} className="spin" aria-hidden="true" /> : <ArrowDownToLine size={16} aria-hidden="true" />}
-          {converting
-            ? "Converting…"
-            : `Convert ${runnable.length || ""} ${runnable.length === 1 ? "image" : "images"} to ${spec?.name ?? ""}`}
-        </button>
+        <RunFooter formatName={spec?.name ?? ""} />
       </div>
     </aside>
+  );
+}
+
+function RunFooter({ formatName }: { formatName: string }) {
+  const items = useWorkspaceStore((s) => s.items);
+  const paused = useWorkspaceStore((s) => s.paused);
+  const convert = useWorkspaceStore((s) => s.convert);
+  const retry = useWorkspaceStore((s) => s.retry);
+  const pause = useWorkspaceStore((s) => s.pause);
+  const resume = useWorkspaceStore((s) => s.resume);
+  const cancelAll = useWorkspaceStore((s) => s.cancelAll);
+  const snappy = useSpring("snappy");
+
+  const run = items.filter((i) => i.inRun);
+  const pending = items.filter(isPending);
+  const more = pending.filter((i) => !i.inRun);
+  const again = items.filter(isRunnable);
+  const active = run.filter(isActive);
+  const count = (status: QueueItem["status"]) => run.filter((i) => i.status === status).length;
+  const progress = run.length ? run.reduce((sum, i) => sum + (isActive(i) ? (i.progress ?? 0) : 1), 0) / run.length : 0;
+  const retryable = run.filter((i) => (i.status === "failed" || i.status === "cancelled") && i.inspection);
+
+  // Enter converts whatever is ready (unless a control has focus).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const tag = (event.target as HTMLElement).tagName;
+      if (event.key === "Enter" && !["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(tag) && pending.length) {
+        void convert();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const summary = [
+    count("done") && `${count("done")} converted`,
+    count("skipped") && `${count("skipped")} skipped`,
+    count("failed") && `${count("failed")} failed`,
+    count("cancelled") && `${count("cancelled")} cancelled`,
+  ].filter(Boolean);
+
+  return (
+    <AnimatePresence mode="popLayout" initial={false}>
+      {active.length > 0 ? (
+        <motion.div
+          key="running"
+          className="run-status"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={snappy}
+        >
+          <div className="run-row">
+            <span className="run-label" aria-live="polite">
+              {paused ? "Paused" : "Converting"}{" "}
+              <span className="numeric-value">
+                {run.length - active.length} of {run.length}
+              </span>
+            </span>
+            <div className="run-controls">
+              <Hint label={paused ? "Resume" : "Pause"}>
+                <button
+                  className="icon-button"
+                  type="button"
+                  onClick={paused ? resume : pause}
+                  aria-label={paused ? "Resume" : "Pause"}
+                >
+                  {paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
+                </button>
+              </Hint>
+              <Hint label="Cancel (Esc)">
+                <button className="icon-button" type="button" onClick={cancelAll} aria-label="Cancel conversion">
+                  <Square size={14} aria-hidden="true" />
+                </button>
+              </Hint>
+            </div>
+          </div>
+          <ProgressBar value={progress} label="Overall progress" muted={paused} />
+          {more.length > 0 && (
+            <button className="text-button" type="button" onClick={() => void convert()}>
+              Also convert {more.length} more
+            </button>
+          )}
+        </motion.div>
+      ) : (
+        <motion.div
+          key="idle"
+          className="run-status"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -8 }}
+          transition={snappy}
+        >
+          {summary.length > 0 && (
+            <div className="run-row">
+              <span className="run-label">{summary.join(" · ")}</span>
+              {retryable.length > 0 && (
+                <button className="text-button" type="button" onClick={() => void retry(retryable.map((i) => i.id))}>
+                  <RotateCcw size={14} aria-hidden="true" />
+                  Retry {retryable.length === run.length ? "" : retryable.length}
+                </button>
+              )}
+            </div>
+          )}
+          <button
+            className="convert-button"
+            type="button"
+            disabled={again.length === 0}
+            onClick={() => void convert(pending.length === 0)}
+          >
+            <ArrowDownToLine size={16} aria-hidden="true" />
+            {pending.length > 0
+              ? `Convert ${pending.length} ${pending.length === 1 ? "image" : "images"} to ${formatName}`
+              : again.length > 0
+                ? `Convert all ${again.length} again to ${formatName}`
+                : `Convert to ${formatName}`}
+          </button>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 

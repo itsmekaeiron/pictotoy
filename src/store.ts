@@ -7,12 +7,23 @@ import {
   type FormatEntry,
   type FormatId,
   type Inspection,
+  type ItemEvent,
   type OutputSettings,
+  type Stage,
   type UiError,
   type Warning,
 } from "./ipc";
 
-export type ItemStatus = "inspecting" | "ready" | "unreadable" | "converting" | "done" | "failed" | "skipped";
+export type ItemStatus =
+  | "inspecting"
+  | "ready"
+  | "unreadable"
+  | "queued"
+  | "converting"
+  | "done"
+  | "failed"
+  | "skipped"
+  | "cancelled";
 
 export type QueueItem = {
   id: string;
@@ -24,7 +35,17 @@ export type QueueItem = {
   warnings: Warning[];
   report?: ConvertReport;
   error?: UiError;
+  /** 0–1 while queued or converting. */
+  progress?: number;
+  stage?: Stage;
+  /** Waiting at a checkpoint because the batch is paused. */
+  paused?: boolean;
+  batchId?: number;
+  /** Part of the current (or last) run, for the overall progress and summary. */
+  inRun?: boolean;
 };
+
+type Snapshot = { items: QueueItem[]; selectedId: string | null };
 
 type WorkspaceStore = {
   formats: FormatEntry[];
@@ -32,26 +53,53 @@ type WorkspaceStore = {
   selectedId: string | null;
   settings: ConvertSettings;
   output: OutputSettings;
-  converting: boolean;
-  loadFormats: () => Promise<void>;
+  /** Batches still running in Rust. */
+  batchIds: number[];
+  paused: boolean;
+  history: Snapshot[];
+  init: () => () => void;
   addPaths: (paths: string[]) => Promise<void>;
   removeItem: (id: string) => void;
+  clearQueue: () => void;
   selectItem: (id: string | null) => void;
+  selectAdjacent: (delta: number) => void;
+  /** Call once when a drag reorder starts, so the whole drag is one undo step. */
+  beginReorder: () => void;
+  reorder: (items: QueueItem[]) => void;
+  moveSelected: (delta: number) => void;
+  undo: () => void;
   setFormat: (format: FormatId) => void;
   updateSettings: (patch: Partial<ConvertSettings>) => void;
   updateOutput: (patch: Partial<OutputSettings>) => void;
-  convert: () => Promise<void>;
+  /** Convert pending items; with `again`, also re-convert finished ones. During a run, adds only new items. */
+  convert: (again?: boolean) => Promise<void>;
+  retry: (ids: string[]) => Promise<void>;
+  pause: () => void;
+  resume: () => void;
+  cancelAll: () => void;
 };
 
 export function basename(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+export const isActive = (item: QueueItem) => item.status === "queued" || item.status === "converting";
+export const isRunnable = (item: QueueItem) =>
+  !!item.inspection && !isActive(item) && !item.warnings.some((w) => w.severity === "block");
+/** Runnable and not yet converted (or skipped) in an earlier run. */
+export const isPending = (item: QueueItem) => isRunnable(item) && item.status !== "done" && item.status !== "skipped";
+
 const THUMB_EDGE = 96;
+const HISTORY_LIMIT = 50;
 
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
   const patchItem = (id: string, patch: Partial<QueueItem>) =>
     set((state) => ({ items: state.items.map((item) => (item.id === id ? { ...item, ...patch } : item)) }));
+
+  const remember = () =>
+    set((state) => ({
+      history: [...state.history.slice(-(HISTORY_LIMIT - 1)), { items: state.items, selectedId: state.selectedId }],
+    }));
 
   /** Ask Rust what each inspected item would lose with the current settings. */
   let planSeq = 0;
@@ -60,7 +108,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     const ready = get().items.filter((item) => item.inspection);
     if (ready.length === 0) return;
     try {
-      const plans = await ipc.plan(ready.map((item) => item.path), get().settings);
+      const plans = await ipc.plan(
+        ready.map((item) => item.path),
+        get().settings,
+      );
       if (seq !== planSeq) return; // a newer plan is on its way
       set((state) => ({
         items: state.items.map((item) => (plans[item.path] ? { ...item, warnings: plans[item.path] } : item)),
@@ -68,6 +119,94 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     } catch {
       // Planning is advisory; conversion re-plans and refuses blocked items anyway.
     }
+  };
+
+  // Progress events can arrive hundreds per second; apply them once per frame.
+  let pending: ItemEvent[] = [];
+  let frame = 0;
+  const flush = () => {
+    frame = 0;
+    const events = pending;
+    pending = [];
+    const latest = new Map<string, ItemEvent[]>();
+    for (const e of events) latest.set(e.path, [...(latest.get(e.path) ?? []), e]);
+    set((state) => ({
+      items: state.items.map((item) => {
+        const updates = latest.get(item.path);
+        if (!updates || !isActive(item)) return item;
+        let next = item;
+        for (const e of updates) {
+          switch (e.state) {
+            case "running":
+              next = { ...next, status: "converting", stage: e.stage, progress: e.progress, paused: false, batchId: e.batchId };
+              break;
+            case "paused":
+              next = { ...next, paused: true };
+              break;
+            case "done":
+              next = {
+                ...next,
+                status: e.report.output ? "done" : "skipped",
+                report: e.report,
+                progress: 1,
+                paused: false,
+                stage: undefined,
+              };
+              return next;
+            case "failed":
+              return { ...next, status: "failed", error: e.error, progress: undefined, paused: false, stage: undefined };
+            case "cancelled":
+              return { ...next, status: "cancelled", progress: undefined, paused: false, stage: undefined };
+          }
+        }
+        return next;
+      }),
+    }));
+  };
+
+  const startRun = async (targets: QueueItem[]) => {
+    if (targets.length === 0) return;
+    const ids = new Set(targets.map((t) => t.id));
+    const fresh = get().batchIds.length === 0;
+    set((state) => ({
+      items: state.items.map((item) =>
+        ids.has(item.id)
+          ? { ...item, status: "queued", progress: 0, stage: undefined, report: undefined, error: undefined, inRun: true }
+          : fresh
+            ? { ...item, inRun: false }
+            : item,
+      ),
+    }));
+    const { settings, output, paused } = get();
+    try {
+      const batchId = await ipc.startBatch(
+        targets.map((t) => t.path),
+        settings,
+        output,
+      );
+      set((state) => ({
+        batchIds: [...state.batchIds, batchId],
+        items: state.items.map((item) => (ids.has(item.id) && isActive(item) ? { ...item, batchId } : item)),
+      }));
+      if (paused) void ipc.pauseBatch(batchId);
+    } catch (error) {
+      const uiError = toUiError(error);
+      set((state) => ({
+        items: state.items.map((item) =>
+          ids.has(item.id) && isActive(item) ? { ...item, status: "failed", error: uiError, progress: undefined } : item,
+        ),
+      }));
+    }
+  };
+
+  const cancelItems = (items: QueueItem[]) => {
+    const byBatch = new Map<number, string[]>();
+    for (const item of items) {
+      if (isActive(item) && item.batchId !== undefined) {
+        byBatch.set(item.batchId, [...(byBatch.get(item.batchId) ?? []), item.path]);
+      }
+    }
+    for (const [batchId, paths] of byBatch) void ipc.cancelBatch(batchId, paths);
   };
 
   return {
@@ -84,11 +223,29 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       verify: true,
     },
     output: { dir: null, template: "{name}", conflict: "rename" },
-    converting: false,
+    batchIds: [],
+    paused: false,
+    history: [],
 
-    loadFormats: async () => {
-      const formats = await ipc.listFormats();
-      set({ formats });
+    init: () => {
+      void ipc.listFormats().then((formats) => set({ formats }));
+      const subscriptions = [
+        ipc.onBatchItem((event) => {
+          pending.push(event);
+          if (!frame) frame = requestAnimationFrame(flush);
+        }),
+        ipc.onBatchFinished((summary) => {
+          if (frame) {
+            cancelAnimationFrame(frame);
+            flush();
+          }
+          set((state) => {
+            const batchIds = state.batchIds.filter((id) => id !== summary.batchId);
+            return { batchIds, paused: batchIds.length === 0 ? false : state.paused };
+          });
+        }),
+      ];
+      return () => subscriptions.forEach((s) => void s.then((unlisten) => unlisten()));
     },
 
     addPaths: async (paths) => {
@@ -98,12 +255,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
         .filter((path) => !known.has(path))
         .map((path) => ({ id: crypto.randomUUID(), path, name: basename(path), status: "inspecting", warnings: [] }));
       if (additions.length === 0) return;
+      remember();
       set((state) => ({ items: [...state.items, ...additions], selectedId: state.selectedId ?? additions[0].id }));
 
       // Inspect a few at a time so a large folder doesn't flood the decoder threads.
       const queue = [...additions];
       const worker = async () => {
         for (let item = queue.shift(); item; item = queue.shift()) {
+          if (!get().items.some((queued) => queued.id === item.id)) continue; // removed (or undone) meanwhile
           try {
             const inspection = await ipc.inspect(item.path);
             patchItem(item.id, { inspection, status: "ready" });
@@ -123,16 +282,67 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     removeItem: (id) => {
       const item = get().items.find((queued) => queued.id === id);
       if (!item) return;
-      if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+      cancelItems([item]);
+      remember();
       set((state) => {
         const index = state.items.findIndex((queued) => queued.id === id);
         const items = state.items.filter((queued) => queued.id !== id);
         const next = items[Math.min(index, items.length - 1)];
-        return { items, selectedId: state.selectedId === id ? next?.id ?? null : state.selectedId };
+        return { items, selectedId: state.selectedId === id ? (next?.id ?? null) : state.selectedId };
       });
     },
 
+    clearQueue: () => {
+      if (get().items.length === 0) return;
+      cancelItems(get().items);
+      remember();
+      set({ items: [], selectedId: null });
+    },
+
     selectItem: (selectedId) => set({ selectedId }),
+
+    selectAdjacent: (delta) => {
+      const { items, selectedId } = get();
+      if (items.length === 0) return;
+      const index = items.findIndex((item) => item.id === selectedId);
+      const next = index < 0 ? 0 : Math.max(0, Math.min(items.length - 1, index + delta));
+      set({ selectedId: items[next].id });
+    },
+
+    beginReorder: remember,
+
+    reorder: (items) => set({ items }),
+
+    moveSelected: (delta) => {
+      const { items, selectedId } = get();
+      const index = items.findIndex((item) => item.id === selectedId);
+      const target = index + delta;
+      if (index < 0 || target < 0 || target >= items.length) return;
+      remember();
+      const next = [...items];
+      [next[index], next[target]] = [next[target], next[index]];
+      set({ items: next });
+    },
+
+    undo: () => {
+      const { history, items: current } = get();
+      const snapshot = history[history.length - 1];
+      if (!snapshot) return;
+      // Items still in the queue keep their live state; restored ones that were converting when
+      // removed were cancelled then.
+      const live = new Map(current.map((item) => [item.id, item]));
+      const items = snapshot.items.map(
+        (item) =>
+          live.get(item.id) ??
+          (isActive(item) ? { ...item, status: "cancelled" as const, progress: undefined, stage: undefined } : item),
+      );
+      set({
+        items,
+        history: history.slice(0, -1),
+        selectedId: items.some((item) => item.id === snapshot.selectedId) ? snapshot.selectedId : (items[0]?.id ?? null),
+      });
+      void replan();
+    },
 
     setFormat: (format) => {
       const spec = get().formats.find((entry) => entry.id === format);
@@ -151,39 +361,25 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
     updateOutput: (patch) => set((state) => ({ output: { ...state.output, ...patch } })),
 
-    convert: async () => {
-      const { items, settings, output } = get();
-      const runnable = items.filter(
-        (item) => item.inspection && !item.warnings.some((warning) => warning.severity === "block"),
-      );
-      if (runnable.length === 0) return;
-      set({ converting: true });
-      for (const item of runnable) patchItem(item.id, { status: "converting", report: undefined, error: undefined });
+    convert: (again = false) => {
+      const running = get().batchIds.length > 0;
+      return startRun(get().items.filter((i) => (again ? isRunnable(i) : isPending(i)) && !(running && i.inRun)));
+    },
 
-      const byPath = new Map(runnable.map((item) => [item.path, item.id]));
-      const unlisten = await ipc.onConvertItem(({ result }) => {
-        const path = result.status === "done" ? result.report.source : result.path;
-        const id = byPath.get(path);
-        if (!id) return;
-        if (result.status === "done") {
-          patchItem(id, { status: result.report.output ? "done" : "skipped", report: result.report });
-        } else {
-          patchItem(id, { status: "failed", error: result.error });
-        }
-      });
-      try {
-        await ipc.convert(runnable.map((item) => item.path), settings, output);
-      } catch (error) {
-        const uiError = toUiError(error);
-        for (const item of runnable) {
-          if (get().items.find((queued) => queued.id === item.id)?.status === "converting") {
-            patchItem(item.id, { status: "failed", error: uiError });
-          }
-        }
-      } finally {
-        unlisten();
-        set({ converting: false });
-      }
+    retry: (ids) => startRun(get().items.filter((item) => ids.includes(item.id) && isRunnable(item))),
+
+    pause: () => {
+      set({ paused: true });
+      for (const id of get().batchIds) void ipc.pauseBatch(id);
+    },
+
+    resume: () => {
+      set({ paused: false });
+      for (const id of get().batchIds) void ipc.resumeBatch(id);
+    },
+
+    cancelAll: () => {
+      for (const id of get().batchIds) void ipc.cancelBatch(id);
     },
   };
 });

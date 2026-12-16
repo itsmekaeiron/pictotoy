@@ -14,6 +14,40 @@ write. HEIC is read-only (see below). Bit depth, alpha, ICC, EXIF, XMP and orien
 Each loss is announced before converting, with an alternative. An optional Verify step
 re-decodes the output.
 
+**Phase 3 — batch queue (done).** Conversions run in parallel on a worker pool, with per-item
+progress, pause, resume, cancel (per batch or per file) and retry. The queue can be reordered by
+dragging or with Alt+↑/↓, and every change to it can be undone.
+
+## How batches run
+
+- **Scheduler.** One scheduler ([jobs.rs](src-tauri/src/jobs.rs)) serves every batch. It runs
+  on a dedicated rayon pool with one worker per core, up to 8.
+- **Admission.** Each batch's dispatcher admits items in queue order. An item starts only when
+  a worker is free and its estimated peak memory fits the budget (half of physical RAM). The
+  estimate is a measured multiple of the decoded size: about 8× for PNG/TIFF/JPEG, 10× for
+  WebP, 14× for AVIF. An item bigger than the whole budget runs alone instead of stalling.
+- **Checkpoints.** Items check in between stages (read, decode, encode, verify, write). That is
+  where progress is reported, a paused batch waits, and a cancelled item stops. A stage that
+  has started always finishes, and nothing is written after a cancel.
+- **Output names.** A batch claims output names as it goes, so two sources called `photo.png` in
+  different folders become `photo.png` and `photo (1).png`. With "Replace", only files that
+  existed before the batch are replaced. The final step is a no-clobber hard link: a file that
+  appears in the meantime is never overwritten.
+- **Events.** Progress arrives as `batch://item` / `batch://finished` events. The UI applies
+  them once per animation frame and smooths progress bars with springs.
+
+**Queue shortcuts:**
+
+| Key | Action |
+| --- | --- |
+| Enter | Convert pending items |
+| Esc | Cancel the running conversion |
+| Delete | Remove the selected item (and cancel it if running) |
+| ↑ / ↓ | Select the previous / next item |
+| Alt+↑ / Alt+↓ | Move the selected item |
+| Ctrl/⌘+Z | Undo the last queue change (add, remove, clear, reorder) |
+| Ctrl/⌘+O, Ctrl/⌘+Shift+O | Add images / add a folder |
+
 ## How conversion keeps detail
 
 - **One registry** ([registry.rs](src-tauri/src/registry.rs)) says what each format can hold:
@@ -116,11 +150,23 @@ cd src-tauri && cargo test
 - Lossy ones must clear a PSNR floor.
 - Metadata, GPS stripping, orientation, CICP→ICC, alpha flattening, planner warnings and the
   never-overwrite rule are covered.
+- Batches: parallel items never claim the same output name, "Replace" never replaces a
+  sibling's output, and a paused batch starts nothing until resumed. A cancelled batch writes
+  nothing, and cancelling one file spares the rest. A damaged file fails on its own, and the
+  memory budget runs oversized items one at a time.
+
+To re-measure the memory factors, run the ignored probe and watch the process's peak working
+set: `PICTOTOY_MEASURE=big.png PICTOTOY_MEASURE_FORMAT=avif cargo test measure_one_conversion -- --ignored`.
 
 Set `PICTOTOY_FIXTURES=/path/to/folder` (default `../fixtures`) to also convert real
 HEIC/AVIF/JPEG files. For HEIC, the test checks that the OS decoder and libheif agree.
 
-## Known limitations (Phase 2)
+## Known limitations
+
+- Inspecting a file decodes it fully, and its thumbnail decodes it again. That is fine for
+  photos but slow for folders of very large images; a header-only probe would fix it.
+- Clipboard paste is not implemented yet (planned with the Phase 7 shortcuts pass).
+- Progress inside one stage is not reported: a long AVIF encode shows as one step.
 
 - The macOS ImageIO decode path is written but not yet compiled or tested on a Mac.
 - TIFF output keeps ICC and XMP but not EXIF. The planner says so and suggests PNG.
@@ -142,7 +188,8 @@ src/                     React UI
   ipc.ts                 typed wrappers for the Rust commands
 src-tauri/src/
   registry.rs            format capabilities (drives the UI)
-  pipeline.rs            plan → prepare → encode → atomic write → verify
+  pipeline.rs            plan → prepare → encode → verify → no-clobber write
+  jobs.rs                scheduler, batches, pause/cancel, progress events
   codecs/                decoders and encoders (generic, heif, os_heic, jpeg, png, webp, tiff)
   metadata/              EXIF/XMP parsing, orientation, GPS stripping
   color.rs               lcms2: CICP→ICC, gray→RGB profiles, profile descriptions

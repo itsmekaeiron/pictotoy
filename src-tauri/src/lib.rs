@@ -2,6 +2,7 @@ pub mod codecs;
 pub mod color;
 pub mod commands;
 pub mod error;
+pub mod jobs;
 pub mod metadata;
 pub mod pipeline;
 pub mod preview;
@@ -16,13 +17,18 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::Inspections::default())
+        .manage(commands::Batches::default())
+        .manage(jobs::Scheduler::for_this_machine())
         .invoke_handler(tauri::generate_handler![
             commands::list_formats,
             commands::expand_paths,
             commands::inspect,
             commands::plan,
             commands::preview,
-            commands::convert,
+            commands::start_batch,
+            commands::pause_batch,
+            commands::resume_batch,
+            commands::cancel_batch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

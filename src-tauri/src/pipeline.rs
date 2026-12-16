@@ -6,8 +6,10 @@
 //! announces every such loss before the conversion runs.
 
 use std::{
-    fs,
+    collections::HashSet,
+    fs, io,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Instant,
 };
 
@@ -494,12 +496,23 @@ pub fn compare(a: &DynamicImage, b: &DynamicImage, bits: u8) -> (bool, Option<f6
 
 /// Resolve the output path for `source` according to the naming template and conflict policy.
 /// `Ok(None)` means skip.
+/// Where an output goes, and whether writing it may replace an existing file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub replace: bool,
+}
+
+/// Pick the output path. `claimed` holds paths that sibling items of the same batch have already
+/// taken: those are never reused, whatever the conflict policy, because "replace" means replacing
+/// a file that was there before, not one this batch just wrote.
 pub fn output_path(
     source: &Path,
     info: &SourceInfo,
     s: &ConvertSettings,
     o: &OutputSettings,
-) -> Result<Option<PathBuf>> {
+    claimed: &Mutex<HashSet<PathBuf>>,
+) -> Result<Option<Target>> {
     let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
     let spec = registry::spec(s.format);
     let mut name = o
@@ -507,7 +520,7 @@ pub fn output_path(
         .replace("{name}", stem)
         .replace("{w}", &info.width.to_string())
         .replace("{h}", &info.height.to_string())
-        .replace("{format}", &spec.extensions[0]);
+        .replace("{format}", spec.extensions[0]);
     // Never let a template escape the destination folder.
     name = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
     if name.trim().is_empty() {
@@ -522,35 +535,61 @@ pub fn output_path(
         _ => false,
     };
 
-    if !candidate.exists() {
-        return Ok(Some(candidate));
-    }
-    match o.conflict {
-        Conflict::Skip => Ok(None),
-        Conflict::Overwrite if same_as_source(&candidate) => Err(Error::WouldOverwriteSource(candidate)),
-        Conflict::Overwrite => Ok(Some(candidate)),
-        Conflict::Rename => {
-            for i in 1..10_000 {
-                let p = dir.join(format!("{name} ({i}).{ext}"));
-                if !p.exists() {
-                    return Ok(Some(p));
-                }
+    let mut claimed = claimed.lock().unwrap_or_else(|e| e.into_inner());
+    let on_disk = candidate.exists();
+    if !claimed.contains(&candidate) {
+        let replace = match (on_disk, o.conflict) {
+            (false, _) => Some(false),
+            (true, Conflict::Skip) => return Ok(None),
+            (true, Conflict::Overwrite) if same_as_source(&candidate) => {
+                return Err(Error::WouldOverwriteSource(candidate));
             }
-            Err(Error::Exists(candidate))
+            (true, Conflict::Overwrite) => Some(true),
+            (true, Conflict::Rename) => None,
+        };
+        if let Some(replace) = replace {
+            claimed.insert(candidate.clone());
+            return Ok(Some(Target { path: candidate, replace }));
         }
     }
+    // Rename policy, or a sibling in this batch already took the name.
+    for i in 1..10_000 {
+        let p = dir.join(format!("{name} ({i}).{ext}"));
+        if !p.exists() && !claimed.contains(&p) {
+            claimed.insert(p.clone());
+            return Ok(Some(Target { path: p, replace: false }));
+        }
+    }
+    Err(Error::Exists(candidate))
 }
 
-/// Write via a temporary file in the same folder, then rename, so a crash or a full disk never
-/// leaves a truncated image behind under the final name.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+/// Write via a temporary file in the same folder, so a crash or a full disk never leaves a
+/// truncated image under the final name. Unless `replace` is set, the final step refuses to
+/// clobber a file that appeared in the meantime (a hard link fails if the name exists).
+fn write_atomic(target: &Target, bytes: &[u8]) -> Result<()> {
+    let path = &target.path;
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).map_err(|source| Error::Write { path: dir.to_path_buf(), source })?;
     let tmp = dir.join(format!(".{}.pictotoy-tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("out")));
     fs::write(&tmp, bytes).map_err(|source| Error::Write { path: tmp.clone(), source })?;
-    fs::rename(&tmp, path).map_err(|source| {
+    let committed = if target.replace {
+        fs::rename(&tmp, path)
+    } else {
+        match fs::hard_link(&tmp, path) {
+            Ok(()) => fs::remove_file(&tmp).or(Ok(())),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+            // File systems without hard links (FAT, some network shares): check, then rename.
+            Err(_) if path.exists() => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(_) => fs::rename(&tmp, path),
+        }
+    };
+    committed.map_err(|source| {
         let _ = fs::remove_file(&tmp);
-        Error::Write { path: path.to_path_buf(), source }
+        if source.kind() == io::ErrorKind::AlreadyExists {
+            Error::Exists(path.clone())
+        } else {
+            Error::Write { path: path.clone(), source }
+        }
     })
 }
 
@@ -558,9 +597,47 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|source| Error::Read { path: path.to_path_buf(), source })
 }
 
+/// The steps of one conversion, reported as progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Stage {
+    Reading,
+    Decoding,
+    Encoding,
+    Verifying,
+    Writing,
+}
+
+impl Stage {
+    /// Rough share of the work done when this stage starts. Encoding dominates.
+    pub fn progress(self) -> f32 {
+        match self {
+            Stage::Reading => 0.02,
+            Stage::Decoding => 0.1,
+            Stage::Encoding => 0.3,
+            Stage::Verifying => 0.8,
+            Stage::Writing => 0.92,
+        }
+    }
+}
+
+/// What a batch lends one conversion: a checkpoint called before each stage (it reports progress,
+/// waits while paused and returns `Error::Cancelled` to stop), and the batch's claimed outputs.
+pub struct Context<'a> {
+    pub checkpoint: &'a (dyn Fn(Stage) -> Result<()> + Sync),
+    pub claimed: &'a Mutex<HashSet<PathBuf>>,
+}
+
 pub fn convert(source: &Path, s: &ConvertSettings, o: &OutputSettings) -> Result<ConvertReport> {
+    let claimed = Mutex::default();
+    convert_in(source, s, o, &Context { checkpoint: &|_| Ok(()), claimed: &claimed })
+}
+
+pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &Context) -> Result<ConvertReport> {
     let started = Instant::now();
+    (cx.checkpoint)(Stage::Reading)?;
     let bytes = read(source)?;
+    (cx.checkpoint)(Stage::Decoding)?;
     let decoded = codecs::decode(&bytes)?;
     let inspection = inspect_decoded(&decoded, &bytes);
     let warnings = plan(&inspection, s);
@@ -568,7 +645,7 @@ pub fn convert(source: &Path, s: &ConvertSettings, o: &OutputSettings) -> Result
         return Err(Error::encode(s.format, &block.message));
     }
 
-    let Some(out_path) = output_path(source, &decoded.info, s, o)? else {
+    let Some(target) = output_path(source, &decoded.info, s, o, cx.claimed)? else {
         return Ok(ConvertReport {
             source: source.to_path_buf(),
             output: None,
@@ -579,13 +656,27 @@ pub fn convert(source: &Path, s: &ConvertSettings, o: &OutputSettings) -> Result
             elapsed_ms: started.elapsed().as_millis() as u64,
         });
     };
-    let (encoded, prepared, written) = encode(&decoded, s)?;
-    let verify = if s.verify { Some(verify(&encoded, &prepared, &written, &decoded)?) } else { None };
-    write_atomic(&out_path, &encoded)?;
+    let finish = || -> Result<(Vec<u8>, Option<VerifyReport>)> {
+        (cx.checkpoint)(Stage::Encoding)?;
+        let (encoded, prepared, written) = encode(&decoded, s)?;
+        let verify = if s.verify {
+            (cx.checkpoint)(Stage::Verifying)?;
+            Some(verify(&encoded, &prepared, &written, &decoded)?)
+        } else {
+            None
+        };
+        (cx.checkpoint)(Stage::Writing)?;
+        write_atomic(&target, &encoded)?;
+        Ok((encoded, verify))
+    };
+    let (encoded, verify) = finish().inspect_err(|_| {
+        // Free the name for a retry; nothing was written under it.
+        cx.claimed.lock().unwrap_or_else(|e| e.into_inner()).remove(&target.path);
+    })?;
 
     Ok(ConvertReport {
         source: source.to_path_buf(),
-        output: Some(out_path),
+        output: Some(target.path),
         bytes_in: bytes.len() as u64,
         bytes_out: encoded.len() as u64,
         warnings,

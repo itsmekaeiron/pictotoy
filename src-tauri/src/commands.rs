@@ -3,39 +3,37 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    panic::AssertUnwindSafe,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, ipc::Response};
 
 use crate::{
     codecs,
-    error::{Error, Result, UiError},
-    pipeline::{self, ConvertReport, ConvertSettings, Inspection, OutputSettings, Warning},
+    error::{self, Error, Result},
+    jobs::{Batch, BatchId, Event, JobItem, Scheduler},
+    pipeline::{self, ConvertSettings, Inspection, OutputSettings, Warning},
     preview,
-    registry::{self, FormatEntry},
+    registry::{self, FormatEntry, FormatId},
 };
 
 /// Inspections by path, so planning doesn't decode the file again.
 #[derive(Default)]
 pub struct Inspections(Mutex<HashMap<PathBuf, Inspection>>);
 
+/// Running batches by id. A batch removes itself when it finishes.
+#[derive(Default, Clone)]
+pub struct Batches(Arc<Mutex<HashMap<BatchId, Arc<Batch>>>>);
+
+impl Batches {
+    fn get(&self, id: BatchId) -> Option<Arc<Batch>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned()
+    }
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tauri::async_runtime::spawn_blocking(move || {
-        std::panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|panic| {
-            let msg = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "a worker panicked".into());
-            Err(Error::Internal(msg))
-        })
-    })
-    .await
-    .map_err(|e| Error::Internal(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || error::catch(f)).await.map_err(|e| Error::Internal(e.to_string()))?
 }
 
 #[tauri::command]
@@ -118,44 +116,85 @@ pub async fn preview(path: PathBuf, max_edge: u32) -> Result<Response> {
     .await
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase", tag = "status")]
-pub enum ItemResult {
-    Done { report: ConvertReport },
-    Failed { path: PathBuf, error: UiError },
+/// Rough peak memory for converting one image, as a multiple of its decoded size. Measured on a
+/// 24 MP RGB8 PNG (debug build, verify on): PNG/TIFF/JPEG ≈ 7×, WebP ≈ 10×, AVIF (aom) ≈ 13×.
+/// Rounded up so the scheduler errs toward fewer parallel jobs, never toward swapping.
+fn weight(inspection: Option<&Inspection>, format: FormatId) -> u64 {
+    let Some(i) = inspection else { return 512 << 20 };
+    let info = &i.info;
+    let bytes_per_sample = if info.float {
+        4
+    } else if info.bit_depth > 8 {
+        2
+    } else {
+        1
+    };
+    let decoded = info.width as u64 * info.height as u64 * info.channels.max(3) as u64 * bytes_per_sample;
+    let factor = match format {
+        FormatId::Avif | FormatId::Heic => 14,
+        FormatId::Webp => 10,
+        _ => 8,
+    };
+    decoded * factor + i.file_size
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ItemEvent<'a> {
-    index: usize,
-    total: usize,
-    result: &'a ItemResult,
-}
-
-/// Convert files one after another, emitting `convert://item` after each. (Phase 3 replaces
-/// this with the parallel job queue.)
+/// Queue `paths` for conversion and return at once. Progress arrives as `batch://item` events and
+/// the end as `batch://finished`.
 #[tauri::command]
-pub async fn convert(
+pub fn start_batch(
     app: AppHandle,
     paths: Vec<PathBuf>,
     settings: ConvertSettings,
     output: OutputSettings,
-) -> Result<Vec<ItemResult>> {
-    blocking(move || {
-        let total = paths.len();
-        let mut results = Vec::with_capacity(total);
-        for (index, path) in paths.into_iter().enumerate() {
-            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| pipeline::convert(&path, &settings, &output)))
-                .unwrap_or_else(|_| Err(Error::Internal("the converter crashed on this file".into())));
-            let result = match outcome {
-                Ok(report) => ItemResult::Done { report },
-                Err(error) => ItemResult::Failed { path, error: UiError::from(&error) },
-            };
-            let _ = app.emit("convert://item", ItemEvent { index, total, result: &result });
-            results.push(result);
-        }
-        Ok(results)
-    })
-    .await
+    scheduler: State<'_, Arc<Scheduler>>,
+    batches: State<'_, Batches>,
+    cache: State<'_, Inspections>,
+) -> BatchId {
+    let items = {
+        let cache = cache.0.lock().unwrap_or_else(|e| e.into_inner());
+        paths.into_iter().map(|path| JobItem { weight: weight(cache.get(&path), settings.format), path }).collect()
+    };
+    let registry = batches.inner().clone();
+    // The batch registers itself before its first event can arrive, under the same lock.
+    let mut map = registry.0.lock().unwrap_or_else(|e| e.into_inner());
+    let emit_registry = registry.clone();
+    let batch = scheduler.start(
+        items,
+        settings,
+        output,
+        Arc::new(move |event| match event {
+            Event::Item(item) => {
+                let _ = app.emit("batch://item", item);
+            }
+            Event::Finished(summary) => {
+                emit_registry.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&summary.batch_id);
+                let _ = app.emit("batch://finished", summary);
+            }
+        }),
+    );
+    let id = batch.id();
+    map.insert(id, batch);
+    id
+}
+
+#[tauri::command]
+pub fn pause_batch(id: BatchId, batches: State<'_, Batches>) {
+    if let Some(b) = batches.get(id) {
+        b.pause();
+    }
+}
+
+#[tauri::command]
+pub fn resume_batch(id: BatchId, batches: State<'_, Batches>) {
+    if let Some(b) = batches.get(id) {
+        b.resume();
+    }
+}
+
+/// Cancel a batch, or only some of its files. Running items stop before their next stage.
+#[tauri::command]
+pub fn cancel_batch(id: BatchId, paths: Option<Vec<PathBuf>>, batches: State<'_, Batches>) {
+    if let Some(b) = batches.get(id) {
+        b.cancel(paths.as_deref());
+    }
 }

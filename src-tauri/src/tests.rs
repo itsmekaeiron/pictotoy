@@ -455,3 +455,280 @@ fn fixtures_convert_without_losing_metadata() {
     }
     eprintln!("checked {checked} fixture(s) in {}", dir.display());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Batches: worker pool, pause/cancel, output-name claims.
+
+mod batch {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use image::DynamicImage;
+
+    use super::{decoded, rgba16, settings};
+    use crate::{
+        jobs::{Event, ItemState, JobItem, Scheduler},
+        pipeline::{self, Conflict, OutputSettings},
+        registry::FormatId,
+    };
+
+    /// A small PNG whose pixels depend on `seed`, so outputs can be traced back to sources.
+    fn write_png(path: &Path, seed: u8) -> DynamicImage {
+        let mut img = DynamicImage::ImageRgba16(rgba16()).to_rgb8();
+        for p in img.pixels_mut() {
+            p.0[0] = p.0[0].wrapping_add(seed.wrapping_mul(37));
+        }
+        let img = DynamicImage::ImageRgb8(img);
+        let (bytes, _, _) = pipeline::encode(&decoded(img.clone()), &settings(FormatId::Png, true)).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+        img
+    }
+
+    fn read_png(path: &Path) -> DynamicImage {
+        image::open(path).unwrap()
+    }
+
+    struct Run {
+        events: Arc<Mutex<Vec<Event>>>,
+    }
+
+    impl Run {
+        fn emit(&self) -> crate::jobs::Emit {
+            let events = self.events.clone();
+            Arc::new(move |e| events.lock().unwrap().push(e))
+        }
+
+        fn items(&self) -> Vec<(usize, ItemState)> {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Item(i) => Some((i.index, i.state.clone())),
+                    Event::Finished(_) => None,
+                })
+                .collect()
+        }
+
+        /// The last state each item reached.
+        fn finals(&self, n: usize) -> Vec<ItemState> {
+            let items = self.items();
+            (0..n).map(|i| items.iter().rev().find(|(j, _)| *j == i).unwrap().1.clone()).collect()
+        }
+
+        fn summary(&self) -> crate::jobs::BatchSummary {
+            let events = self.events.lock().unwrap();
+            let finished: Vec<_> =
+                events.iter().filter_map(|e| if let Event::Finished(s) = e { Some(s.clone()) } else { None }).collect();
+            assert_eq!(finished.len(), 1, "exactly one Finished event");
+            assert!(matches!(events.last(), Some(Event::Finished(_))), "Finished comes last");
+            finished[0].clone()
+        }
+    }
+
+    fn run() -> Run {
+        Run { events: Arc::default() }
+    }
+
+    fn jobs(paths: &[PathBuf]) -> Vec<JobItem> {
+        paths.iter().map(|p| JobItem { path: p.clone(), weight: 1 }).collect()
+    }
+
+    fn out(dir: &Path, conflict: Conflict) -> OutputSettings {
+        OutputSettings { dir: Some(dir.join("out")), template: "{name}".into(), conflict }
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn parallel_batch_never_lets_two_items_claim_one_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a/photo.png");
+        let b = dir.path().join("b/photo.png");
+        let (img_a, img_b) = (write_png(&a, 1), write_png(&b, 2));
+        let mut paths = vec![a.clone(), b.clone()];
+        for i in 0..6 {
+            let p = dir.path().join(format!("c/other{i}.png"));
+            write_png(&p, 10 + i);
+            paths.push(p);
+        }
+
+        let r = run();
+        let scheduler = Scheduler::new(4, u64::MAX);
+        scheduler
+            .start(jobs(&paths), settings(FormatId::Png, true), out(dir.path(), Conflict::Rename), r.emit())
+            .wait();
+        let summary = r.summary();
+        assert_eq!((summary.done, summary.failed, summary.cancelled), (8, 0, 0));
+
+        let names = files_in(&dir.path().join("out"));
+        assert!(names.contains(&"photo.png".into()) && names.contains(&"photo (1).png".into()), "{names:?}");
+        assert_eq!(names.len(), 8, "{names:?}");
+        // Each output holds its own source's pixels: nothing was overwritten by a sibling.
+        let output_of = |i: usize| match &r.finals(8)[i] {
+            ItemState::Done { report } => report.output.clone().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(read_png(&output_of(0)).to_rgb8(), img_a.to_rgb8());
+        assert_eq!(read_png(&output_of(1)).to_rgb8(), img_b.to_rgb8());
+
+        // Every item reported progress before finishing.
+        for i in 0..8 {
+            let states: Vec<_> = r.items().into_iter().filter(|(j, _)| *j == i).map(|(_, s)| s).collect();
+            assert!(matches!(states[0], ItemState::Running { .. }) && states.len() >= 4, "{states:?}");
+        }
+    }
+
+    #[test]
+    fn replace_policy_replaces_old_files_but_not_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a/photo.png");
+        let b = dir.path().join("b/photo.png");
+        let (img_a, img_b) = (write_png(&a, 3), write_png(&b, 4));
+        std::fs::create_dir_all(dir.path().join("out")).unwrap();
+        std::fs::write(dir.path().join("out/photo.png"), b"old").unwrap();
+
+        let r = run();
+        Scheduler::new(2, u64::MAX)
+            .start(jobs(&[a, b]), settings(FormatId::Png, true), out(dir.path(), Conflict::Overwrite), r.emit())
+            .wait();
+        assert_eq!(r.summary().done, 2);
+        let mut got = [
+            read_png(&dir.path().join("out/photo.png")).to_rgb8(),
+            read_png(&dir.path().join("out/photo (1).png")).to_rgb8(),
+        ];
+        got.sort_by_key(|i| i.as_raw()[0]);
+        let mut want = [img_a.to_rgb8(), img_b.to_rgb8()];
+        want.sort_by_key(|i| i.as_raw()[0]);
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn paused_batch_waits_and_cancel_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..4)
+            .map(|i| {
+                let p = dir.path().join(format!("in/p{i}.png"));
+                write_png(&p, i);
+                p
+            })
+            .collect();
+        let scheduler = Scheduler::new(2, u64::MAX);
+
+        // Paused: nothing starts. Resumed: everything finishes.
+        let r = run();
+        let batch = scheduler.start_with(
+            jobs(&paths),
+            settings(FormatId::Png, true),
+            out(dir.path(), Conflict::Rename),
+            r.emit(),
+            true,
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(r.items().is_empty() && !batch.is_finished());
+        batch.resume();
+        batch.wait();
+        assert_eq!(r.summary().done, 4);
+
+        // Cancelled while paused: every item is cancelled and no file appears.
+        let r = run();
+        let batch = scheduler.start_with(
+            jobs(&paths),
+            settings(FormatId::Png, true),
+            out(dir.path(), Conflict::Rename),
+            r.emit(),
+            true,
+        );
+        batch.cancel(None);
+        batch.wait();
+        let s = r.summary();
+        assert_eq!((s.done, s.cancelled), (0, 4));
+        assert!(r.finals(4).iter().all(|s| matches!(s, ItemState::Cancelled)));
+        assert_eq!(files_in(&dir.path().join("out")).len(), 4, "only the first batch's outputs");
+    }
+
+    #[test]
+    fn cancelling_one_item_spares_the_rest_and_a_damaged_file_fails_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths: Vec<_> = (0..3)
+            .map(|i| {
+                let p = dir.path().join(format!("in/p{i}.png"));
+                write_png(&p, i);
+                p
+            })
+            .collect();
+        let broken = dir.path().join("in/broken.png");
+        std::fs::write(&broken, b"\x89PNG\r\n\x1a\nnot really").unwrap();
+        paths.push(broken);
+
+        let r = run();
+        let batch = Scheduler::new(2, u64::MAX).start_with(
+            jobs(&paths),
+            settings(FormatId::Png, true),
+            out(dir.path(), Conflict::Rename),
+            r.emit(),
+            true,
+        );
+        batch.cancel(Some(&paths[1..2]));
+        batch.resume();
+        batch.wait();
+        let finals = r.finals(4);
+        assert!(matches!(finals[0], ItemState::Done { .. }) && matches!(finals[2], ItemState::Done { .. }));
+        assert!(matches!(finals[1], ItemState::Cancelled), "{:?}", finals[1]);
+        assert!(matches!(&finals[3], ItemState::Failed { error } if error.code == "decode"), "{:?}", finals[3]);
+        let s = r.summary();
+        assert_eq!((s.done, s.cancelled, s.failed), (2, 1, 1));
+    }
+
+    #[test]
+    fn memory_budget_runs_oversized_items_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..4)
+            .map(|i| {
+                let p = dir.path().join(format!("in/p{i}.png"));
+                write_png(&p, i);
+                p
+            })
+            .collect();
+        let r = run();
+        // Four slots, but every item weighs more than the whole budget.
+        let items = paths.iter().map(|p| JobItem { path: p.clone(), weight: 10 }).collect();
+        Scheduler::new(4, 5)
+            .start(items, settings(FormatId::Png, true), out(dir.path(), Conflict::Rename), r.emit())
+            .wait();
+        assert_eq!(r.summary().done, 4);
+        // With one item admitted at a time, each item's events form one unbroken run.
+        let order: Vec<usize> = r.items().into_iter().map(|(i, _)| i).collect();
+        let mut runs = order.clone();
+        runs.dedup();
+        assert_eq!(runs.len(), 4, "items interleaved: {order:?}");
+    }
+}
+
+/// Peak-memory probe for the scheduler's weights: converts PICTOTOY_MEASURE to
+/// PICTOTOY_MEASURE_FORMAT once. Run alone and watch the process's peak working set.
+#[test]
+#[ignore]
+fn measure_one_conversion() {
+    let path = std::path::PathBuf::from(std::env::var("PICTOTOY_MEASURE").unwrap());
+    let format: FormatId =
+        serde_json::from_str(&format!("\"{}\"", std::env::var("PICTOTOY_MEASURE_FORMAT").unwrap())).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let output = pipeline::OutputSettings {
+        dir: Some(dir.path().into()),
+        template: "{name}".into(),
+        conflict: pipeline::Conflict::Rename,
+    };
+    let s = settings(format, registry::spec(format).lossless);
+    pipeline::convert(&path, &s, &output).unwrap();
+}

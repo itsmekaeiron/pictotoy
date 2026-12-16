@@ -31,6 +31,8 @@ pub enum Error {
     WouldOverwriteSource(PathBuf),
     #[error("color management failed: {0}")]
     Color(String),
+    #[error("cancelled")]
+    Cancelled,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -59,6 +61,7 @@ impl Error {
             Self::Exists(_) => "exists",
             Self::WouldOverwriteSource(_) => "overwriteSource",
             Self::Color(_) => "color",
+            Self::Cancelled => "cancelled",
             Self::Internal(_) => "internal",
         }
     }
@@ -88,9 +91,22 @@ impl Error {
             Self::Exists(_) => "A file with that name already exists.".into(),
             Self::WouldOverwriteSource(_) => "The output would replace the original file, so it was skipped.".into(),
             Self::Color(_) => "The image's color profile couldn't be processed.".into(),
+            Self::Cancelled => "Cancelled.".into(),
             Self::Internal(_) => "Something went wrong inside Pictotoy.".into(),
         }
     }
+}
+
+/// Run `f`, turning a panic into `Error::Internal` so one bad file can't take a worker down.
+pub fn catch<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|panic| {
+        let msg = panic
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a worker panicked".into());
+        Err(Error::Internal(msg))
+    })
 }
 
 /// The shape errors take on the IPC boundary.
