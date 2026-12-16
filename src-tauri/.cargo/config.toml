@@ -1,0 +1,3 @@
+[env]
+# vcpkg's x64-windows triplet builds DLLs; link libheif dynamically (LGPL).
+VCPKGRS_DYNAMIC = "1"
