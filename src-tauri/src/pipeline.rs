@@ -24,7 +24,7 @@ use crate::{
     registry::{self, FormatId},
 };
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvertSettings {
     pub format: FormatId,
@@ -233,8 +233,10 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
             "lossy",
             Severity::Info,
             format!(
-                "{} is always lossy: re-encoding at quality {} changes pixels slightly. PNG keeps every pixel.",
-                target.name, s.quality
+                "{} is always lossy: re-encoding at quality {} changes pixels{}. PNG keeps every pixel.",
+                target.name,
+                s.quality,
+                if s.quality >= 90 { " slightly" } else { "" }
             ),
             Some(FormatId::Png),
         ));
@@ -267,7 +269,7 @@ pub fn output_bit_depth(info: &SourceInfo, format: FormatId) -> u8 {
 }
 
 /// Convert pixels to exactly what the encoder takes.
-fn prepare_pixels(decoded: &Decoded, s: &ConvertSettings) -> DynamicImage {
+pub(crate) fn prepare_pixels(decoded: &Decoded, s: &ConvertSettings) -> DynamicImage {
     use DynamicImage::*;
     let img = &decoded.image;
     let alpha = img.color().has_alpha();
@@ -322,7 +324,7 @@ fn flatten(img: &DynamicImage, bg: [u8; 3]) -> DynamicImage {
 }
 
 /// Metadata as it will be written into the target.
-fn prepare_metadata(decoded: &Decoded, prepared: &DynamicImage, s: &ConvertSettings) -> Result<Metadata> {
+pub(crate) fn prepare_metadata(decoded: &Decoded, prepared: &DynamicImage, s: &ConvertSettings) -> Result<Metadata> {
     let target = registry::spec(s.format);
     let src = &decoded.meta;
     let mut out = Metadata::default();

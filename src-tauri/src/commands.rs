@@ -16,6 +16,7 @@ use crate::{
     pipeline::{self, ConvertSettings, Inspection, OutputSettings, Warning},
     preview,
     registry::{self, FormatEntry, FormatId},
+    viewer::{DisplaySpace, ResultView, ViewInfo, Views},
 };
 
 /// Inspections by path, so planning doesn't decode the file again.
@@ -197,4 +198,29 @@ pub fn cancel_batch(id: BatchId, paths: Option<Vec<PathBuf>>, batches: State<'_,
     if let Some(b) = batches.get(id) {
         b.cancel(paths.as_deref());
     }
+}
+
+/// Open a full-resolution, tiled view of a file (a source or a converted output).
+#[tauri::command]
+pub async fn open_view(path: PathBuf, space: DisplaySpace, views: State<'_, Arc<Views>>) -> Result<ViewInfo> {
+    let views = views.inner().clone();
+    blocking(move || views.open(&path, space)).await
+}
+
+/// Open a view of what converting `path` with `settings` produces, with its size and PSNR.
+#[tauri::command]
+pub async fn open_result_view(
+    path: PathBuf,
+    settings: ConvertSettings,
+    space: DisplaySpace,
+    views: State<'_, Arc<Views>>,
+) -> Result<ResultView> {
+    let views = views.inner().clone();
+    blocking(move || views.open_result(&path, &settings, space)).await
+}
+
+/// One tile of a view: width and height (u32 LE each), then raw RGBA.
+#[tauri::command]
+pub fn view_tile(id: u64, level: u32, x: u32, y: u32, views: State<'_, Arc<Views>>) -> Result<Response> {
+    Ok(Response::new(views.tile(id, level, x, y)?))
 }

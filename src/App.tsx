@@ -11,6 +11,7 @@ import {
   ChevronDown,
   CircleAlert,
   Clock,
+  Columns2,
   FileImage,
   FolderOpen,
   FolderPlus,
@@ -23,13 +24,28 @@ import {
   RotateCcw,
   Square,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
-import { inDesktopApp, ipc, type FormatEntry, type Inspection, type Stage, type Warning } from "./ipc";
+import {
+  inDesktopApp,
+  ipc,
+  toUiError,
+  type ConvertSettings,
+  type FormatEntry,
+  type Inspection,
+  type ResultStats,
+  type Stage,
+  type ViewInfo,
+  type Warning,
+} from "./ipc";
 import { springs, useSpring } from "./motion";
 import { isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
+import { displaySpace } from "./viewer/tiles";
+import { Viewer, type ViewerControls } from "./viewer/Viewer";
 
 const PLATFORM = detectPlatform();
 const MOD = PLATFORM === "macos" ? "⌘" : "Ctrl+";
@@ -389,45 +405,126 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
   );
 }
 
-const previewCache = new Map<string, string>();
+type Loadable<T> = { value?: T; loading: boolean; error?: string };
+const idle = { loading: false };
+
+type AfterView = { view: ViewInfo; stats: ResultStats | null; saved: boolean };
+
+function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: string, settings: ConvertSettings) {
+  if (!after) return "Result";
+  if (after.saved) return `Saved file · ${formatBytes(item.report?.bytesOut ?? 0)}`;
+  const mode = settings.lossless ? "lossless" : `quality ${settings.quality}`;
+  const s = after.stats;
+  if (!s) return `${formatName} ${mode}`;
+  const fidelity = s.identical ? "identical pixels" : s.psnr !== null ? `${s.psnr.toFixed(1)} dB` : "";
+  const size = s.bytes !== null ? `about ${formatBytes(s.bytes)}` : null;
+  return [`${formatName} ${mode}`, size, fidelity].filter(Boolean).join(" · ");
+}
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
   const item = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
+  const settings = useWorkspaceStore((s) => s.settings);
+  const formats = useWorkspaceStore((s) => s.formats);
   const reduced = useReducedMotion();
   const smooth = useSpring("smooth");
   const snappy = useSpring("snappy");
   const gentle = useSpring("gentle");
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [compare, setCompare] = useState(false);
+  const [zoom, setZoom] = useState({ percent: 100, fitted: true });
+  const [reload, setReload] = useState(0);
+  const [before, setBefore] = useState<Loadable<ViewInfo>>(idle);
+  const [after, setAfter] = useState<Loadable<AfterView>>(idle);
+  const controls = useRef<ViewerControls | null>(null);
   const path = item?.inspection ? item.path : null;
+  const settingsKey = JSON.stringify(settings);
+  const saved =
+    item?.status === "done" && item.report?.output && item.convertedWith === settingsKey ? item.report.output : null;
+  const formatName = formats.find((f) => f.id === settings.format)?.name ?? settings.format.toUpperCase();
 
   useEffect(() => {
-    setPreviewError(null);
     if (!path) {
-      setPreviewUrl(null);
+      setBefore(idle);
       return;
     }
-    const cached = previewCache.get(path);
-    if (cached) {
-      setPreviewUrl(cached);
-      return;
-    }
-    setPreviewUrl(null);
     let cancelled = false;
-    const edge = Math.round(2048 * Math.min(window.devicePixelRatio || 1, 2));
-    ipc.preview(path, edge).then(
-      (url) => {
-        previewCache.set(path, url);
-        if (!cancelled) setPreviewUrl(url);
-      },
-      (error) => !cancelled && setPreviewError(String(error?.message ?? error)),
+    setBefore({ loading: true });
+    ipc.openView(path, displaySpace).then(
+      (value) => !cancelled && setBefore({ value, loading: false }),
+      (error) => !cancelled && setBefore({ loading: false, error: toUiError(error).message }),
     );
     return () => {
       cancelled = true;
     };
-  }, [path]);
+  }, [path, reload]);
+
+  // The right side: the saved file if it matches the current settings, otherwise the result of
+  // encoding with them now (debounced, so dragging the quality slider doesn't queue encodes).
+  useEffect(() => {
+    if (!compare || !path) {
+      setAfter(idle);
+      return;
+    }
+    let cancelled = false;
+    setAfter((a) => ({ value: a.value, loading: true }));
+    const timer = setTimeout(
+      () => {
+        const request: Promise<AfterView> = saved
+          ? ipc.openView(saved, displaySpace).then((view) => ({ view, stats: null, saved: true }))
+          : ipc.openResultView(path, settings, displaySpace).then((r) => ({ ...r, saved: false }));
+        request.then(
+          (value) => !cancelled && setAfter({ value, loading: false }),
+          (error) => !cancelled && setAfter({ loading: false, error: toUiError(error).message }),
+        );
+      },
+      saved ? 0 : 250,
+    );
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // settingsKey stands in for settings.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compare, path, saved, settingsKey, reload]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (isTyping(event)) return;
+      const target = event.target as HTMLElement;
+      const mod = event.metaKey || event.ctrlKey;
+      if (event.key === " " && !mod) {
+        // Space toggles compare, except on buttons that Space should press (a selected queue row is fine).
+        if (target.tagName === "BUTTON" && !target.classList.contains("queue-item-main")) return;
+        if (target.getAttribute("role") === "slider") return;
+        event.preventDefault();
+        setCompare((c) => !c);
+      } else if (mod && event.key === "0") {
+        event.preventDefault();
+        controls.current?.fit();
+      } else if (mod && event.key === "1") {
+        event.preventDefault();
+        controls.current?.actualSize();
+      } else if (mod && (event.key === "=" || event.key === "+")) {
+        event.preventDefault();
+        controls.current?.zoomBy(2);
+      } else if (mod && event.key === "-") {
+        event.preventDefault();
+        controls.current?.zoomBy(0.5);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const info = item?.inspection?.info;
+  const hasView = !!before.value;
+  const failed = item && (item.status === "unreadable" || before.error);
+  const profile = item?.inspection?.metadata.icc
+    ? "the embedded profile"
+    : info?.cicp
+      ? "the CICP color description"
+      : null;
+  const space = displaySpace === "displayP3" ? "Display P3" : "sRGB";
+
   return (
     <section className="preview-panel" aria-label="Image preview">
       <div className="preview-toolbar">
@@ -441,6 +538,54 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
             </span>
           )}
         </div>
+        <div className="preview-tools">
+          <Hint label="Compare with the result (Space)">
+            <button
+              type="button"
+              className={`tool-button${compare ? " is-active" : ""}`}
+              aria-pressed={compare}
+              aria-label="Compare with the result"
+              disabled={!hasView}
+              onClick={() => setCompare((c) => !c)}
+            >
+              <Columns2 size={16} aria-hidden="true" />
+            </button>
+          </Hint>
+          <span className="toolbar-divider" aria-hidden="true" />
+          <Hint label={`Zoom out (${MOD}−)`}>
+            <button
+              type="button"
+              className="tool-button"
+              aria-label="Zoom out"
+              disabled={!hasView}
+              onClick={() => controls.current?.zoomBy(0.5)}
+            >
+              <ZoomOut size={16} aria-hidden="true" />
+            </button>
+          </Hint>
+          <Hint label={`Fit (${MOD}0) or actual pixels (${MOD}1)`}>
+            <button
+              type="button"
+              className="zoom-label"
+              aria-label={`Zoom ${zoom.percent}%. Toggle fit and actual pixels`}
+              disabled={!hasView}
+              onClick={() => controls.current?.toggleFitActual()}
+            >
+              {zoom.percent}%
+            </button>
+          </Hint>
+          <Hint label={`Zoom in (${MOD}+)`}>
+            <button
+              type="button"
+              className="tool-button"
+              aria-label="Zoom in"
+              disabled={!hasView}
+              onClick={() => controls.current?.zoomBy(2)}
+            >
+              <ZoomIn size={16} aria-hidden="true" />
+            </button>
+          </Hint>
+        </div>
       </div>
 
       <motion.div
@@ -448,20 +593,53 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
         animate={isDragOver && !reduced ? { scale: 1.008 } : { scale: 1 }}
         transition={smooth}
       >
-        {previewUrl ? (
-          <img className="preview-image" src={previewUrl} alt={`Preview of ${item?.name}`} />
-        ) : item && (item.status === "unreadable" || previewError) ? (
+        {failed ? (
           <div className="canvas-empty">
             <div className="canvas-empty-mark">
               <CircleAlert size={24} aria-hidden="true" />
             </div>
             <h2>This image can't be opened</h2>
-            <p>{item.error?.message ?? previewError}</p>
+            <p>{item.error?.message ?? before.error}</p>
           </div>
         ) : item ? (
-          <div className="canvas-empty" aria-live="polite">
-            <Loader2 size={20} className="spin status-busy" aria-label="Loading preview" />
-          </div>
+          <Viewer
+            before={before.value ?? null}
+            after={compare ? (after.value?.view ?? null) : null}
+            compare={compare}
+            fitKey={item.id}
+            controls={controls}
+            onZoom={(percent, fitted) => setZoom({ percent, fitted })}
+            onExpired={() => setReload((r) => r + 1)}
+            compareLabel={`Original on the left, ${resultLabel(after.value, item, formatName, settings)} on the right`}
+          >
+            {(before.loading || !path) && (
+              <div className="viewer-status" aria-live="polite">
+                <Loader2 size={20} className="spin status-busy" aria-label="Loading image" />
+              </div>
+            )}
+            <AnimatePresence>
+              {compare && hasView && (
+                <motion.div
+                  key="labels"
+                  className="compare-labels"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={snappy}
+                >
+                  <span className="compare-label">Original</span>
+                  <span className={`compare-label${after.error ? " is-error" : ""}`}>
+                    {after.loading && <Loader2 size={12} className="spin" aria-hidden="true" />}
+                    {after.error
+                      ? after.error
+                      : after.loading && !after.value
+                        ? `Encoding ${formatName}…`
+                        : resultLabel(after.value, item, formatName, settings)}
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </Viewer>
         ) : (
           <div className="canvas-empty">
             <motion.div
@@ -493,7 +671,10 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
           <>
             <span>Decoded by {info.decoder}</span>
             <span className="caption-separator" aria-hidden="true" />
-            <span>{item?.inspection?.metadata.icc ? "Color-managed from the embedded profile" : info.cicp ? "Color-managed from the CICP color description" : "No profile: shown as sRGB"}</span>
+            <span>
+              {profile ? `Shown in ${space}, converted from ${profile}` : `No profile: shown as sRGB`}
+              {before.value?.hdr ? " · HDR shown without tone mapping" : ""}
+            </span>
           </>
         ) : (
           <span>No image selected</span>

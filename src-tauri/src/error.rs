@@ -33,6 +33,8 @@ pub enum Error {
     Color(String),
     #[error("cancelled")]
     Cancelled,
+    #[error("the view is no longer in memory")]
+    ViewExpired,
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -62,6 +64,7 @@ impl Error {
             Self::WouldOverwriteSource(_) => "overwriteSource",
             Self::Color(_) => "color",
             Self::Cancelled => "cancelled",
+            Self::ViewExpired => "viewExpired",
             Self::Internal(_) => "internal",
         }
     }
@@ -92,6 +95,7 @@ impl Error {
             Self::WouldOverwriteSource(_) => "The output would replace the original file, so it was skipped.".into(),
             Self::Color(_) => "The image's color profile couldn't be processed.".into(),
             Self::Cancelled => "Cancelled.".into(),
+            Self::ViewExpired => "The preview needs to be reloaded.".into(),
             Self::Internal(_) => "Something went wrong inside Pictotoy.".into(),
         }
     }

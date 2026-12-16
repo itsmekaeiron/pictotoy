@@ -135,6 +135,14 @@ export type BatchSummary = {
   elapsedMs: number;
 };
 
+export type DisplaySpace = "srgb" | "displayP3";
+
+export type ViewInfo = { id: number; width: number; height: number; levels: number; tile: number; hdr: boolean };
+
+export type ResultStats = { encoded: boolean; bytes: number | null; identical: boolean; psnr: number | null };
+
+export type ResultView = { view: ViewInfo; stats: ResultStats };
+
 /** Rust errors arrive as UiError; anything else (IPC failure) is wrapped to the same shape. */
 export function toUiError(error: unknown): UiError {
   if (error && typeof error === "object" && "message" in error && "code" in error) return error as UiError;
@@ -163,6 +171,11 @@ export const ipc = {
   resumeBatch: (id: number) => invoke<void>("resume_batch", { id }),
   /** Cancels the whole batch, or only `paths` in it. */
   cancelBatch: (id: number, paths?: string[]) => invoke<void>("cancel_batch", { id, paths: paths ?? null }),
+  openView: (path: string, space: DisplaySpace) => invoke<ViewInfo>("open_view", { path, space }),
+  openResultView: (path: string, settings: ConvertSettings, space: DisplaySpace) =>
+    invoke<ResultView>("open_result_view", { path, settings, space }),
+  /** Width and height (u32 LE each), then raw RGBA. */
+  viewTile: (id: number, level: number, x: number, y: number) => invoke<ArrayBuffer>("view_tile", { id, level, x, y }),
   onBatchItem: (handler: (event: ItemEvent) => void): Promise<UnlistenFn> =>
     listen<ItemEvent>("batch://item", (event) => handler(event.payload)),
   onBatchFinished: (handler: (summary: BatchSummary) => void): Promise<UnlistenFn> =>

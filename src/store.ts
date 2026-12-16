@@ -43,6 +43,8 @@ export type QueueItem = {
   batchId?: number;
   /** Part of the current (or last) run, for the overall progress and summary. */
   inRun?: boolean;
+  /** The settings (as JSON) of the run that produced `report`. */
+  convertedWith?: string;
 };
 
 type Snapshot = { items: QueueItem[]; selectedId: string | null };
@@ -168,10 +170,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     if (targets.length === 0) return;
     const ids = new Set(targets.map((t) => t.id));
     const fresh = get().batchIds.length === 0;
+    const convertedWith = JSON.stringify(get().settings);
     set((state) => ({
       items: state.items.map((item) =>
         ids.has(item.id)
-          ? { ...item, status: "queued", progress: 0, stage: undefined, report: undefined, error: undefined, inRun: true }
+          ? {
+              ...item,
+              status: "queued",
+              progress: 0,
+              stage: undefined,
+              report: undefined,
+              error: undefined,
+              inRun: true,
+              convertedWith,
+            }
           : fresh
             ? { ...item, inRun: false }
             : item,

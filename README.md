@@ -18,6 +18,41 @@ re-decodes the output.
 progress, pause, resume, cancel (per batch or per file) and retry. The queue can be reordered by
 dragging or with Alt+↑/↓, and every change to it can be undone.
 
+**Phase 4 — compare viewer (done).** A full-resolution, tiled canvas with synced zoom and pan up
+to 3200%. Above 100% it samples nearest-neighbor, so you see the actual pixels. Space splits the
+view into the original and the result, with a draggable divider. Pan and divider have momentum
+and rubber-band edges.
+
+## How the viewer works
+
+- **Views.** Rust ([viewer.rs](src-tauri/src/viewer.rs)) decodes the image once. lcms2 converts
+  it from the image's own profile (ICC, or one built from CICP) into the canvas's color space:
+  Display P3 when the screen and webview support it, otherwise sRGB.
+- **Tiles.** Each view becomes a pyramid of half-size levels, averaged in linear light and
+  weighted by alpha. The webview asks for 256 px tiles of the level that matches the zoom. While
+  sharp tiles load, the coarsest level stands in, so panning a 100 MP image costs about the same
+  as a small one.
+- **Result side.** After a conversion with the current settings, it shows the saved file.
+  Before that, it shows what the current settings produce:
+  - **Lossy targets:** an in-memory encode decoded again, labelled with its size and PSNR.
+  - **Lossless targets:** the prepared pixels. Lossless encoders reproduce them exactly, as the
+    round-trip tests show, so this view skips the encoder.
+- **Motion.** Zoom uses springs. Releasing a pan or the divider glides with momentum, and a
+  spring pulls it back past an edge ([glide.ts](src/viewer/glide.ts)). With reduced motion, all
+  of these become instant.
+
+**Viewer shortcuts:**
+
+| Key / gesture | Action |
+| --- | --- |
+| Space | Compare original and result |
+| Ctrl/⌘+0, Ctrl/⌘+1 | Fit, actual pixels (100% = one image pixel per screen pixel) |
+| Ctrl/⌘+= / Ctrl/⌘+− | Zoom in / out |
+| Mouse wheel, pinch | Zoom around the pointer |
+| Trackpad scroll, drag | Pan |
+| Double-click | Toggle fit and actual pixels at the pointer |
+| ←/→ on the divider (Shift for bigger steps), Home/End | Move the compare divider |
+
 ## How batches run
 
 - **Scheduler.** One scheduler ([jobs.rs](src-tauri/src/jobs.rs)) serves every batch. It runs
@@ -167,6 +202,9 @@ HEIC/AVIF/JPEG files. For HEIC, the test checks that the OS decoder and libheif 
   photos but slow for folders of very large images; a header-only probe would fix it.
 - Clipboard paste is not implemented yet (planned with the Phase 7 shortcuts pass).
 - Progress inside one stage is not reported: a long AVIF encode shows as one step.
+- HDR (PQ/HLG) images are shown without tone mapping, and the caption says so.
+- The result preview for a lossy target re-encodes the whole image. For a very large image at
+  a slow setting (lossy AVIF), it can take seconds to appear.
 
 - The macOS ImageIO decode path is written but not yet compiled or tested on a Mac.
 - TIFF output keeps ICC and XMP but not EXIF. The planner says so and suggests PNG.
@@ -186,6 +224,7 @@ src/                     React UI
   App.tsx                queue · canvas · inspector
   store.ts               Zustand queue state; inspection, planning and conversion
   ipc.ts                 typed wrappers for the Rust commands
+  viewer/                canvas viewer: tiles, pan/zoom/compare, glide physics
 src-tauri/src/
   registry.rs            format capabilities (drives the UI)
   pipeline.rs            plan → prepare → encode → verify → no-clobber write
@@ -193,7 +232,8 @@ src-tauri/src/
   codecs/                decoders and encoders (generic, heif, os_heic, jpeg, png, webp, tiff)
   metadata/              EXIF/XMP parsing, orientation, GPS stripping
   color.rs               lcms2: CICP→ICC, gray→RGB profiles, profile descriptions
-  preview.rs             color-tagged previews and thumbnails
+  preview.rs             color-tagged thumbnails
+  viewer.rs              tiled full-resolution views: color conversion, pyramid, result views
   commands.rs            Tauri commands
   tests.rs               cross-format round-trip tests
 ```

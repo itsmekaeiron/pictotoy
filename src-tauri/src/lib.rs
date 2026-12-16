@@ -7,6 +7,7 @@ pub mod metadata;
 pub mod pipeline;
 pub mod preview;
 pub mod registry;
+pub mod viewer;
 
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::Inspections::default())
         .manage(commands::Batches::default())
+        .manage(std::sync::Arc::new(viewer::Views::default()))
         .manage(jobs::Scheduler::for_this_machine())
         .invoke_handler(tauri::generate_handler![
             commands::list_formats,
@@ -29,6 +31,9 @@ pub fn run() {
             commands::pause_batch,
             commands::resume_batch,
             commands::cancel_batch,
+            commands::open_view,
+            commands::open_result_view,
+            commands::view_tile,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,0 +1,436 @@
+//! Full-resolution image views for the canvas, served as tiles.
+//!
+//! A view is decoded once, converted with lcms2 from the image's own profile into the canvas's
+//! color space (sRGB, or Display P3 where the webview supports it), and kept as a pyramid of
+//! levels, each half the size of the one below, averaged in linear light. The webview asks for
+//! 256 px tiles of whichever level matches the zoom, so a 100 MP image costs no more to pan than
+//! a small one, and 100%+ zoom shows the actual pixels.
+//!
+//! The "result" view shows what a conversion with the given settings produces: the prepared
+//! pixels for lossless targets (alpha flattened, depth reduced, nothing else changes), or the
+//! encoded file decoded again for lossy ones, with its size and PSNR.
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
+};
+
+use image::{DynamicImage, RgbaImage};
+use lcms2::{DisallowCache, Flags, GlobalContext, Intent, PixelFormat, Profile, Transform};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    codecs::{self, Decoded},
+    color::{self, Cicp},
+    error::{Error, Result},
+    pipeline::{self, ConvertSettings},
+    registry,
+};
+
+pub const TILE: u32 = 256;
+/// Views kept in memory at once (bytes). The two being compared are never evicted.
+const BUDGET: usize = 1536 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DisplaySpace {
+    Srgb,
+    DisplayP3,
+}
+
+pub struct View {
+    width: u32,
+    height: u32,
+    levels: Vec<RgbaImage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewInfo {
+    pub id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub levels: u32,
+    pub tile: u32,
+    /// PQ/HLG content shown without tone mapping: highlights clip.
+    pub hdr: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultStats {
+    /// The pixels went through the encoder and back (lossy targets).
+    pub encoded: bool,
+    pub bytes: Option<u64>,
+    pub identical: bool,
+    pub psnr: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultView {
+    pub view: ViewInfo,
+    pub stats: ResultStats,
+}
+
+struct Entry {
+    id: u64,
+    key: String,
+    view: Arc<View>,
+    info: ViewInfo,
+    stats: Option<ResultStats>,
+    bytes: usize,
+    used: u64,
+}
+
+#[derive(Default)]
+pub struct Views {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    next_id: u64,
+    clock: u64,
+    entries: Vec<Entry>,
+}
+
+impl Views {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn cached(&self, key: &str) -> Option<(ViewInfo, Option<ResultStats>)> {
+        let mut inner = self.lock();
+        inner.clock += 1;
+        let clock = inner.clock;
+        let entry = inner.entries.iter_mut().find(|e| e.key == key)?;
+        entry.used = clock;
+        Some((entry.info.clone(), entry.stats.clone()))
+    }
+
+    fn insert(&self, key: String, view: View, hdr: bool, stats: Option<ResultStats>) -> ViewInfo {
+        let bytes = view.levels.iter().map(|l| l.as_raw().len()).sum();
+        let mut inner = self.lock();
+        inner.next_id += 1;
+        inner.clock += 1;
+        let info = ViewInfo {
+            id: inner.next_id,
+            width: view.width,
+            height: view.height,
+            levels: view.levels.len() as u32,
+            tile: TILE,
+            hdr,
+        };
+        let used = inner.clock;
+        inner.entries.retain(|e| e.key != key);
+        inner.entries.push(Entry { id: info.id, key, view: Arc::new(view), info: info.clone(), stats, bytes, used });
+        // Evict least recently used, but keep the two most recent (a compare pair).
+        while inner.entries.iter().map(|e| e.bytes).sum::<usize>() > BUDGET && inner.entries.len() > 2 {
+            let oldest = inner.entries.iter().enumerate().min_by_key(|(_, e)| e.used).map(|(i, _)| i).unwrap();
+            inner.entries.remove(oldest);
+        }
+        info
+    }
+
+    /// Raw RGBA tile, prefixed by its width and height (u32 little-endian each).
+    pub fn tile(&self, id: u64, level: u32, tx: u32, ty: u32) -> Result<Vec<u8>> {
+        let view = {
+            let mut inner = self.lock();
+            inner.clock += 1;
+            let clock = inner.clock;
+            let entry = inner.entries.iter_mut().find(|e| e.id == id).ok_or(Error::ViewExpired)?;
+            entry.used = clock;
+            entry.view.clone()
+        };
+        let img = view.levels.get(level as usize).ok_or(Error::ViewExpired)?;
+        let (x0, y0) = (tx * TILE, ty * TILE);
+        if x0 >= img.width() || y0 >= img.height() {
+            return Ok(vec![0; 8]);
+        }
+        let (w, h) = (TILE.min(img.width() - x0), TILE.min(img.height() - y0));
+        let mut out = Vec::with_capacity(8 + (w * h * 4) as usize);
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
+        let stride = img.width() as usize * 4;
+        let raw = img.as_raw();
+        for y in y0..y0 + h {
+            let start = y as usize * stride + x0 as usize * 4;
+            out.extend_from_slice(&raw[start..start + w as usize * 4]);
+        }
+        Ok(out)
+    }
+
+    /// A view of the file at `path` as it is.
+    pub fn open(&self, path: &Path, space: DisplaySpace) -> Result<ViewInfo> {
+        let key = format!("file|{}|{:?}|{space:?}", path.display(), modified(path));
+        if let Some((info, _)) = self.cached(&key) {
+            return Ok(info);
+        }
+        let decoded = codecs::decode(&pipeline::read(path)?)?;
+        let hdr = is_hdr(&decoded);
+        let view = build(&decoded.image, decoded.meta.icc.as_deref(), decoded.info.cicp, space);
+        Ok(self.insert(key, view, hdr, None))
+    }
+
+    /// A view of what converting `path` with `settings` would produce.
+    pub fn open_result(&self, path: &Path, settings: &ConvertSettings, space: DisplaySpace) -> Result<ResultView> {
+        let key = format!(
+            "result|{}|{:?}|{}|{space:?}",
+            path.display(),
+            modified(path),
+            serde_json::to_string(settings).unwrap_or_default()
+        );
+        if let Some((view, Some(stats))) = self.cached(&key) {
+            return Ok(ResultView { view, stats });
+        }
+        let decoded = codecs::decode(&pipeline::read(path)?)?;
+        let (view, stats) = result(&decoded, settings, space)?;
+        let view = self.insert(key, view, is_hdr(&decoded), Some(stats.clone()));
+        Ok(ResultView { view, stats })
+    }
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn is_hdr(decoded: &Decoded) -> bool {
+    decoded.info.cicp.is_some_and(|c| c.hdr_transfer().is_some())
+}
+
+fn result(decoded: &Decoded, s: &ConvertSettings, space: DisplaySpace) -> Result<(View, ResultStats)> {
+    let target = registry::spec(s.format);
+    if !registry::availability(s.format).write {
+        return Err(Error::WriteUnsupported(s.format));
+    }
+    let lossless = target.lossless && (s.lossless || !target.lossy);
+    if lossless {
+        // Lossless encoders reproduce the prepared pixels exactly (the round-trip tests prove
+        // it), so there is no need to spend seconds encoding just to look at them.
+        let prepared = pipeline::prepare_pixels(decoded, s);
+        let meta = pipeline::prepare_metadata(decoded, &prepared, s)?;
+        let bits = pipeline::output_bit_depth(&decoded.info, s.format);
+        let (identical, psnr) = pipeline::compare(&decoded.image, &prepared, bits);
+        let view = build(&prepared, meta.icc.as_deref(), decoded.info.cicp, space);
+        return Ok((view, ResultStats { encoded: false, bytes: None, identical, psnr }));
+    }
+    let (bytes, prepared, _) = pipeline::encode(decoded, s)?;
+    let out = codecs::decode(&bytes)?;
+    let bits = pipeline::output_bit_depth(&decoded.info, s.format);
+    let (identical, psnr) = pipeline::compare(&prepared, &out.image, bits);
+    let view = build(&out.image, out.meta.icc.as_deref(), out.info.cicp, space);
+    Ok((view, ResultStats { encoded: true, bytes: Some(bytes.len() as u64), identical, psnr }))
+}
+
+fn build(img: &DynamicImage, icc: Option<&[u8]>, cicp: Option<Cicp>, space: DisplaySpace) -> View {
+    let base = to_display(img, icc, cicp, space);
+    let (width, height) = base.dimensions();
+    let mut levels = vec![base];
+    while levels.last().is_some_and(|l| l.width() > TILE || l.height() > TILE) {
+        let next = half(levels.last().unwrap());
+        levels.push(next);
+    }
+    View { width, height, levels }
+}
+
+fn display_p3_icc() -> &'static [u8] {
+    static P3: OnceLock<Vec<u8>> = OnceLock::new();
+    P3.get_or_init(|| {
+        color::icc_from_cicp(Cicp { primaries: 12, transfer: 13, matrix: 0, full_range: true })
+            .ok()
+            .flatten()
+            .expect("Display P3 profile")
+    })
+}
+
+/// Convert to 8-bit RGBA in the display space. A profile lcms2 can't read falls back to sRGB
+/// rather than failing the view; conversion itself already reported it.
+pub fn to_display(img: &DynamicImage, icc: Option<&[u8]>, cicp: Option<Cicp>, space: DisplaySpace) -> RgbaImage {
+    let source_icc = match icc {
+        Some(icc) if color::icc_color_space(icc) == Some(*b"GRAY") => color::gray_icc_to_rgb(icc).ok(),
+        Some(icc) => Some(icc.to_vec()),
+        None => cicp.and_then(|c| color::icc_from_cicp(c).ok().flatten()),
+    };
+    if source_icc.is_none() && space == DisplaySpace::Srgb {
+        return img.to_rgba8();
+    }
+    let src = source_icc.and_then(|b| Profile::new_icc(&b).ok()).unwrap_or_else(Profile::new_srgb);
+    let dst = match space {
+        DisplaySpace::Srgb => Profile::new_srgb(),
+        DisplaySpace::DisplayP3 => Profile::new_icc(display_p3_icc()).expect("Display P3 profile"),
+    };
+    // NO_CACHE makes the transform Sync, so rows convert in parallel.
+    let Ok(transform) = Transform::<[u16; 4], [u8; 4], GlobalContext, DisallowCache>::new_flags_context(
+        GlobalContext::new(),
+        &src,
+        PixelFormat::RGBA_16,
+        &dst,
+        PixelFormat::RGBA_8,
+        Intent::Perceptual,
+        Flags::NO_CACHE | Flags::COPY_ALPHA,
+    ) else {
+        return img.to_rgba8();
+    };
+    let input = img.to_rgba16();
+    let mut out = RgbaImage::new(img.width(), img.height());
+    let row = img.width() as usize;
+    let (src_px, _) = input.as_raw().as_chunks::<4>();
+    let (dst_px, _) = out.as_mut().as_chunks_mut::<4>();
+    dst_px
+        .par_chunks_mut(row * 16)
+        .zip(src_px.par_chunks(row * 16))
+        .for_each(|(dst, src)| transform.transform_pixels(src, dst));
+    out
+}
+
+/// sRGB and Display P3 share the sRGB transfer curve, so one pair of tables serves both.
+fn to_linear() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let v = i as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        })
+    })
+}
+
+fn from_linear() -> &'static [u8; 4096] {
+    static LUT: OnceLock<[u8; 4096]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let v = i as f32 / 4095.0;
+            let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+            (s * 255.0).round().clamp(0.0, 255.0) as u8
+        })
+    })
+}
+
+/// Halve both dimensions, averaging 2×2 blocks in linear light, weighted by alpha so transparent
+/// pixels don't darken edges.
+fn half(src: &RgbaImage) -> RgbaImage {
+    let (w, h) = src.dimensions();
+    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+    let (lin, enc) = (to_linear(), from_linear());
+    let mut out = RgbaImage::new(nw, nh);
+    out.as_mut().par_chunks_mut(nw as usize * 4).enumerate().for_each(|(y, row)| {
+        let y = y as u32;
+        let ys = [(2 * y).min(h - 1), (2 * y + 1).min(h - 1)];
+        for x in 0..nw {
+            let xs = [(2 * x).min(w - 1), (2 * x + 1).min(w - 1)];
+            let mut acc = [0f32; 3];
+            let mut alpha = 0f32;
+            for &sy in &ys {
+                for &sx in &xs {
+                    let p = src.get_pixel(sx, sy).0;
+                    let a = p[3] as f32;
+                    alpha += a;
+                    for c in 0..3 {
+                        acc[c] += lin[p[c] as usize] * a;
+                    }
+                }
+            }
+            let o = &mut row[x as usize * 4..x as usize * 4 + 4];
+            if alpha > 0.0 {
+                for c in 0..3 {
+                    o[c] = enc[((acc[c] / alpha) * 4095.0).round().clamp(0.0, 4095.0) as usize];
+                }
+            }
+            o[3] = (alpha / 4.0).round() as u8;
+        }
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::FormatId;
+
+    #[test]
+    fn pyramid_halves_down_to_one_tile_and_averages_in_linear_light() {
+        // Alternating black and white columns: averaging gamma-encoded values would give 128;
+        // linear-light averaging gives the sRGB encoding of 0.5, which is 188.
+        let img = RgbaImage::from_fn(600, 300, |x, _| {
+            let v = if x % 2 == 0 { 0 } else { 255 };
+            image::Rgba([v, v, v, 255])
+        });
+        let view = build(&DynamicImage::ImageRgba8(img), None, None, DisplaySpace::Srgb);
+        let dims: Vec<_> = view.levels.iter().map(|l| l.dimensions()).collect();
+        assert_eq!(dims, vec![(600, 300), (300, 150), (150, 75)]);
+        let p = view.levels[1].get_pixel(10, 10).0;
+        assert!((187..=189).contains(&p[0]) && p[3] == 255, "{p:?}");
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_darken_the_average() {
+        let img =
+            RgbaImage::from_fn(
+                2,
+                2,
+                |x, _| {
+                    if x == 0 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 0, 0]) }
+                },
+            );
+        let p = half(&img).get_pixel(0, 0).0;
+        assert_eq!(p, [255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn wide_gamut_red_maps_outside_srgb_but_inside_p3() {
+        // Pure Display P3 red: clipped to sRGB red in an sRGB canvas, kept as P3 red in a P3 one.
+        let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])));
+        let p3 = color::test_p3_icc();
+        let in_p3 = to_display(&img, Some(&p3), None, DisplaySpace::DisplayP3).get_pixel(0, 0).0;
+        assert!(in_p3[0] >= 254 && in_p3[1] <= 1 && in_p3[2] <= 1, "{in_p3:?}");
+        let in_srgb = to_display(&img, Some(&p3), None, DisplaySpace::Srgb).get_pixel(0, 0).0;
+        assert_eq!(in_srgb[0], 255);
+        // sRGB red shown in a P3 canvas is a less saturated P3 red.
+        let srgb_red = to_display(&img, None, None, DisplaySpace::DisplayP3).get_pixel(0, 0).0;
+        assert!(srgb_red[0] < 250 && srgb_red[1] > 20, "{srgb_red:?}");
+    }
+
+    #[test]
+    fn tiles_cover_the_level_and_report_their_size() {
+        let views = Views::default();
+        let img = RgbaImage::from_fn(300, 260, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let view = build(&DynamicImage::ImageRgba8(img), None, None, DisplaySpace::Srgb);
+        let info = views.insert("k".into(), view, false, None);
+        let tile = views.tile(info.id, 0, 1, 1).unwrap();
+        let (w, h) =
+            (u32::from_le_bytes(tile[0..4].try_into().unwrap()), u32::from_le_bytes(tile[4..8].try_into().unwrap()));
+        assert_eq!((w, h), (300 - 256, 260 - 256));
+        assert_eq!(&tile[8..12], &[0, 0, 0, 255]); // pixel (256, 256): x and y wrap to 0 as u8
+        assert!(matches!(views.tile(999, 0, 0, 0), Err(Error::ViewExpired)));
+    }
+
+    #[test]
+    fn lossy_result_reports_size_and_psnr_lossless_result_is_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.png");
+        let img =
+            RgbaImage::from_fn(200, 150, |x, y| image::Rgba([(x * 255 / 200) as u8, (y * 255 / 150) as u8, 90, 255]));
+        DynamicImage::ImageRgba8(img).to_rgb8().save(&path).unwrap();
+        let views = Views::default();
+        let mut s = ConvertSettings {
+            format: FormatId::Jpeg,
+            lossless: false,
+            quality: 90,
+            keep_metadata: true,
+            strip_gps: true,
+            background: [255, 255, 255],
+            verify: false,
+        };
+        let lossy = views.open_result(&path, &s, DisplaySpace::Srgb).unwrap();
+        assert!(lossy.stats.encoded && lossy.stats.bytes.unwrap() > 0 && lossy.stats.psnr.unwrap() > 35.0);
+        s.format = FormatId::Png;
+        s.lossless = true;
+        let exact = views.open_result(&path, &s, DisplaySpace::Srgb).unwrap();
+        assert!(!exact.stats.encoded && exact.stats.identical);
+        assert_eq!((exact.view.width, exact.view.height), (200, 150));
+        // Cached: same id the second time.
+        assert_eq!(views.open_result(&path, &s, DisplaySpace::Srgb).unwrap().view.id, exact.view.id);
+    }
+}
