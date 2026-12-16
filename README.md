@@ -32,6 +32,44 @@ illustration models), with a denoise strength, or with Lanczos3 when no GPU is a
 images are processed in overlapping tiles with seamless blending. See
 [How upscaling works](#how-upscaling-works).
 
+**Phase 7 — presets, commands and accessibility (done).** Presets (Default, Web, Archive ·
+Lossless, Social, iPhone → Windows, Print, plus your own), a size limit (long edge, Lanczos3 in
+linear light), a command palette, right-click menus, clipboard paste, and a keyboard,
+reduced-motion and contrast pass. See [Keyboard and commands](#keyboard-and-commands).
+
+## Keyboard and commands
+
+| Keys | Does |
+| --- | --- |
+| Ctrl+K (⌘K) | Command palette: every action, format, setting and preset, searchable |
+| Ctrl+O / Ctrl+Shift+O | Add images / add a folder |
+| Ctrl+V | Paste copied files, or a copied picture (saved as a PNG in Pictures\Pictotoy\Pasted) |
+| Enter | Convert what's ready |
+| Space | Compare with the result |
+| Delete | Remove the selected image (cancels it if converting) |
+| Ctrl+Z | Undo a queue change |
+| ↑ / ↓, Alt+↑ / Alt+↓ | Select the previous or next image / move it |
+| Ctrl+0, Ctrl+1, Ctrl+= / Ctrl+− | Fit, actual pixels, zoom in / out |
+| Esc | Cancel the running conversion (or close the palette or a menu) |
+| Shift+F10 or right-click | Menu for a queue item or the preview |
+
+Presets are stored in this computer's local app storage, nowhere else. A preset holds every
+conversion setting: format, compression, size limit, upscaling, metadata and verify. The
+inspector shows which preset the current settings match, or "Custom settings".
+
+| Preset | Settings |
+| --- | --- |
+| Default | Lossless PNG, metadata kept, GPS removed |
+| Web | WebP quality 82, long edge ≤ 2560 px, metadata removed |
+| Archive · Lossless | Lossless JPEG XL (PNG if unavailable), everything kept, GPS included |
+| Social | JPEG quality 90, long edge ≤ 2048 px, metadata removed |
+| iPhone → Windows | JPEG quality 95, metadata and location kept |
+| Print | Lossless TIFF (16-bit kept), GPS removed |
+
+Accessibility: every control has a label, and radio groups move with the arrow keys. Focus
+rings are visible. Text tokens meet WCAG AA (4.5:1) on every surface, in light and dark themes.
+With "reduce motion" set in the OS, springs, CSS transitions and spinners stop.
+
 ## Formats
 
 | Format | Read | Write | Notes |
@@ -319,7 +357,6 @@ and camera metadata (CC0 samples from [raw.pixls.us](https://raw.pixls.us) work 
 
 - Inspecting a file decodes it fully, and its thumbnail decodes it again. That is fine for
   photos but slow for folders of very large images; a header-only probe would fix it.
-- Clipboard paste is not implemented yet (planned with the Phase 7 shortcuts pass).
 - Progress inside one stage is not reported: a long AVIF encode shows as one step.
 - HDR (PQ/HLG) images are shown without tone mapping, and the caption says so.
 - The result preview for a lossy target re-encodes the whole image. For a very large image at
@@ -342,6 +379,8 @@ and camera metadata (CC0 samples from [raw.pixls.us](https://raw.pixls.us) work 
 - Animations aren't upscaled when the target keeps them animated.
 - The compare view holds the whole upscaled result in memory. For very large results (4× of a
   24 MP photo is 384 MP), opening it takes time and memory.
+- A pasted picture arrives as 8-bit sRGB (the clipboard carries no profile or depth); paste
+  the file itself to keep everything.
 - JPEG XL DNGs: opcode lists (lens corrections) and ProfileHueSatMap/LookTable are not applied.
   Apple's ProRAW files use neither in the main image.
 
@@ -352,7 +391,9 @@ src/                     React UI
   index.css              design tokens (spacing, type, weights, sizes, colors, light/dark)
   motion.ts              the only spring presets (snappy / smooth / gentle) + reduced-motion hook
   Titlebar.tsx           custom titlebar (macOS overlay traffic lights; drawn caption buttons elsewhere)
-  App.tsx                queue · canvas · inspector
+  App.tsx                queue · canvas · inspector, context menus
+  CommandPalette.tsx     Ctrl+K palette and the commands it offers
+  presets.ts             built-in presets, custom presets in local storage
   store.ts               Zustand queue state; inspection, planning and conversion
   ipc.ts                 typed wrappers for the Rust commands
   viewer/                canvas viewer: tiles, pan/zoom/compare, glide physics
@@ -363,7 +404,9 @@ src-tauri/src/
   codecs/                decoders and encoders (generic, heif, os_heic, jpeg, png, webp, tiff,
                          jxl, raw, psd, svg, pdf, icons, anim, simple)
   resize.rs              Lanczos3 in linear light (icon sizes)
-  upscale.rs             Real-ESRGAN sidecar, GPU probe, tiling and seamless blending, Lanczos3 upscale
+  upscale.rs             Real-ESRGAN sidecar, GPU probe, tiling and seamless blending, Lanczos3
+                         upscale, fit to a long edge
+  clipboard.rs           paste: copied files or a copied picture
 src-tauri/native/        C shims for libjxl and LibRaw
   metadata/              EXIF/XMP parsing, orientation, GPS stripping, EXIF writer (raws)
   color.rs               lcms2: CICP→ICC, gray→RGB profiles, profile descriptions
@@ -376,14 +419,15 @@ src-tauri/native/        C shims for libjxl and LibRaw
 ## Third-party licenses
 
 - **Frontend:** Tailwind CSS (MIT), Motion (MIT), Radix UI (MIT), Lucide (ISC), Zustand (MIT),
-  Inter (OFL-1.1), @tauri-apps/plugin-dialog (MIT/Apache-2.0).
+  Inter (OFL-1.1), @tauri-apps/plugin-dialog and plugin-opener (MIT/Apache-2.0).
 - **Rust:**
   - Tauri and its plugins (MIT/Apache-2.0), `windows` (MIT/Apache-2.0), objc2 crates
     (Zlib/Apache-2.0/MIT).
   - image, png, tiff (MIT/Apache-2.0), mozjpeg (IJG/BSD/Zlib), libwebp via `webp` (BSD-3),
     oxipng (MIT), lcms2 (MIT), libheif-sys (MIT), thiserror, rayon (MIT/Apache-2.0).
   - jxl-oxide (MIT/Apache-2.0), resvg (Apache-2.0/MIT), pdfium-render (MIT/Apache-2.0), icns
-    (MIT), libwebp-sys (MIT), flate2 (MIT/Apache-2.0), cc (MIT/Apache-2.0).
+    (MIT), libwebp-sys (MIT), flate2 (MIT/Apache-2.0), cc (MIT/Apache-2.0), arboard
+    (MIT/Apache-2.0) with clipboard-win (BSL-1.0) and x11rb (MIT/Apache-2.0).
 - **Native:** libheif (LGPL-3.0), libde265 (LGPL-3.0), aom (BSD-2-Clause), libjxl
   (BSD-3-Clause) with highway (Apache-2.0) and brotli (MIT), LibRaw (CDDL-1.0) with jasper
   (JasPer 2.0), libjpeg-turbo (IJG/BSD-3) and zlib, Little CMS (MIT), PDFium

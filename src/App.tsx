@@ -1,4 +1,5 @@
-import { AnimatePresence, Reorder, motion, useReducedMotion, useSpring as useSpringValue } from "motion/react";
+import { AnimatePresence, MotionConfig, Reorder, motion, useReducedMotion, useSpring as useSpringValue } from "motion/react";
+import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -6,10 +7,12 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   Ban,
+  BookmarkPlus,
   Check,
   CheckCircle2,
   ChevronDown,
   CircleAlert,
+  ClipboardPaste,
   Clock,
   Columns2,
   FileImage,
@@ -23,6 +26,7 @@ import {
   Play,
   RotateCcw,
   Square,
+  Trash2,
   X,
   ZoomIn,
   ZoomOut,
@@ -43,11 +47,14 @@ import {
   type ViewInfo,
   type Warning,
 } from "./ipc";
+import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { springs, useSpring } from "./motion";
+import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { isActive, isPending, isRunnable, pageOf, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
+import { viewerControls } from "./viewer/controls";
 import { displaySpace } from "./viewer/tiles";
-import { Viewer, type ViewerControls } from "./viewer/Viewer";
+import { Viewer } from "./viewer/Viewer";
 
 const PLATFORM = detectPlatform();
 const MOD = PLATFORM === "macos" ? "⌘" : "Ctrl+";
@@ -75,10 +82,19 @@ async function pickFolder() {
   return typeof picked === "string" ? [picked] : [];
 }
 
-/** True when a key press belongs to a text field or control rather than to the app. */
+/** True when a key press belongs to a text field, menu or dialog rather than to the app. */
 function isTyping(event: KeyboardEvent) {
   const target = event.target as HTMLElement;
-  return ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName) || target.isContentEditable;
+  return (
+    ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName) ||
+    target.isContentEditable ||
+    !!target.closest?.('[role="menu"], [role="dialog"], [role="listbox"]')
+  );
+}
+
+async function chooseOutputFolder() {
+  const dir = await open({ directory: true, multiple: false });
+  if (typeof dir === "string") useWorkspaceStore.getState().updateOutput({ dir });
 }
 
 function App() {
@@ -120,13 +136,27 @@ function App() {
       const store = useWorkspaceStore.getState();
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
+      // The webview's own browser keys: reloading would drop the queue; print and find do nothing useful here.
+      if (import.meta.env.PROD && (key === "f5" || (mod && ["r", "p", "f", "g"].includes(key)))) {
+        event.preventDefault();
+        return;
+      }
+      if (mod && key === "k") {
+        event.preventDefault();
+        store.setPaletteOpen(!store.paletteOpen);
+        return;
+      }
       if (mod && key === "o") {
         event.preventDefault();
+        store.setPaletteOpen(false);
         void (event.shiftKey ? browseFolder() : browseFiles());
         return;
       }
       if (isTyping(event)) return;
-      if (mod && key === "z" && !event.shiftKey) {
+      if (mod && key === "v" && !event.shiftKey) {
+        event.preventDefault();
+        void store.paste();
+      } else if (mod && key === "z" && !event.shiftKey) {
         event.preventDefault();
         store.undo();
       } else if ((event.key === "Delete" || event.key === "Backspace") && store.selectedId) {
@@ -146,6 +176,7 @@ function App() {
   });
 
   return (
+    <MotionConfig reducedMotion="user">
     <Tooltip.Provider delayDuration={400}>
       <main className="app-shell">
         <Titlebar platform={PLATFORM} />
@@ -154,6 +185,13 @@ function App() {
             <Queue onBrowseFiles={browseFiles} onBrowseFolder={browseFolder} />
             <Canvas isDragOver={isDragOver} onBrowseFiles={browseFiles} />
             <Inspector />
+            <CommandPalette
+              browseFiles={() => void browseFiles()}
+              browseFolder={() => void browseFolder()}
+              chooseOutputFolder={() => void chooseOutputFolder()}
+              mod={MOD}
+            />
+            <Toast />
           </section>
         ) : (
           <div className="browser-notice">
@@ -163,6 +201,84 @@ function App() {
         )}
       </main>
     </Tooltip.Provider>
+    </MotionConfig>
+  );
+}
+
+/** Short status messages (paste results, copy confirmations), announced to screen readers. */
+function Toast() {
+  const notice = useWorkspaceStore((s) => s.notice);
+  const snappy = useSpring("snappy");
+  return (
+    <div className="toast-region" role="status" aria-live="polite">
+      <AnimatePresence>
+        {notice && (
+          <motion.div
+            key={notice.id}
+            className="toast"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={snappy}
+          >
+            {notice.message}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+/** A choice among a few options. Arrow keys move the choice, as in any radio group. */
+function Segmented<T extends string | number | boolean>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: { value: T; label: string }[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const current = options.findIndex((o) => o.value === value);
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    const delta = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    const next = (Math.max(current, 0) + delta + options.length) % options.length;
+    onChange(options[next].value);
+    refs.current[next]?.focus();
+  };
+  return (
+    <div className="segmented" role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
+      {options.map((option, i) => (
+        <button
+          key={String(option.value)}
+          ref={(el) => {
+            refs.current[i] = el;
+          }}
+          type="button"
+          role="radio"
+          aria-checked={option.value === value}
+          tabIndex={i === (current < 0 ? 0 : current) ? 0 : -1}
+          className={option.value === value ? "is-active" : ""}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function MenuItem({ onSelect, children, shortcut, disabled }: { onSelect: () => void; children: React.ReactNode; shortcut?: string; disabled?: boolean }) {
+  return (
+    <ContextMenu.Item className="menu-item" onSelect={onSelect} disabled={disabled}>
+      <span>{children}</span>
+      {shortcut && <kbd className="menu-shortcut">{shortcut}</kbd>}
+    </ContextMenu.Item>
   );
 }
 
@@ -227,6 +343,12 @@ function StatusIcon({ item }: { item: QueueItem }) {
   }
 }
 
+/** "Upscaling" also covers shrinking to a size limit; name it for what this run does. */
+function stageLabel(item: QueueItem) {
+  if (item.stage === "upscaling" && item.convertedWith && !JSON.parse(item.convertedWith).upscale) return "Resizing";
+  return STAGE_LABEL[item.stage ?? "reading"];
+}
+
 function metaLine(item: QueueItem, paused: boolean) {
   const page = pageOf(item.path);
   const size = item.inspection
@@ -240,7 +362,7 @@ function metaLine(item: QueueItem, paused: boolean) {
     case "queued":
       return paused ? "Paused" : "Waiting";
     case "converting":
-      return item.paused ? "Paused" : `${STAGE_LABEL[item.stage ?? "reading"]}…`;
+      return item.paused ? "Paused" : `${stageLabel(item)}…`;
     case "done":
       return item.report ? `Saved · ${formatBytes(item.report.bytesOut)}` : "Saved";
     case "skipped":
@@ -260,11 +382,15 @@ function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number
   const removeItem = useWorkspaceStore((s) => s.removeItem);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
   const retry = useWorkspaceStore((s) => s.retry);
+  const setCompare = useWorkspaceStore((s) => s.setCompare);
+  const moveSelected = useWorkspaceStore((s) => s.moveSelected);
   const reduced = useReducedMotion();
   const snappy = useSpring("snappy");
   const smooth = useSpring("smooth");
   const active = isActive(item);
-  const canRetry = (item.status === "failed" || item.status === "cancelled") && !!item.inspection;
+  const canRetry = isRetryable(item);
+  const blocked = item.warnings.some((w) => w.severity === "block");
+  const convertLabel = canRetry ? "Retry" : item.status === "done" || item.status === "skipped" ? "Convert again" : "Convert this image";
 
   return (
     <Reorder.Item
@@ -279,11 +405,14 @@ function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number
       transition={snappy}
       className={`queue-item${selected ? " is-selected" : ""}${item.status === "failed" || item.status === "unreadable" ? " is-failed" : ""}`}
     >
+      <ContextMenu.Root>
+      <ContextMenu.Trigger asChild onContextMenu={() => selectItem(item.id)}>
       <button
         type="button"
         className="queue-item-main"
         onClick={() => selectItem(item.id)}
         aria-pressed={selected}
+        aria-keyshortcuts="Shift+F10"
         title={item.path}
       >
         {item.thumbUrl ? (
@@ -301,6 +430,33 @@ function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number
           <StatusIcon item={item} />
         </span>
       </button>
+      </ContextMenu.Trigger>
+        <ContextMenu.Portal>
+          <ContextMenu.Content className="menu" aria-label={`Actions for ${item.name}`}>
+            <MenuItem onSelect={() => void retry([item.id])} disabled={!isRunnable(item) || blocked}>
+              {convertLabel}
+            </MenuItem>
+            <MenuItem onSelect={() => setCompare(true)} shortcut="Space" disabled={!item.inspection}>
+              Compare with the result
+            </MenuItem>
+            <ContextMenu.Separator className="menu-separator" />
+            <MenuItem onSelect={() => revealFile(item.path)}>Show original in folder</MenuItem>
+            {item.report?.output && <MenuItem onSelect={() => revealFile(item.report!.output!)}>Show converted file in folder</MenuItem>}
+            <MenuItem onSelect={() => copyText(filePath(item.path), "Path")}>Copy path</MenuItem>
+            <ContextMenu.Separator className="menu-separator" />
+            <MenuItem onSelect={() => moveSelected(-1)} shortcut="Alt+↑" disabled={index === 0}>
+              Move up
+            </MenuItem>
+            <MenuItem onSelect={() => moveSelected(1)} shortcut="Alt+↓" disabled={index === useWorkspaceStore.getState().items.length - 1}>
+              Move down
+            </MenuItem>
+            <ContextMenu.Separator className="menu-separator" />
+            <MenuItem onSelect={() => removeItem(item.id)} shortcut="Delete">
+              {active ? "Cancel and remove" : "Remove from queue"}
+            </MenuItem>
+          </ContextMenu.Content>
+        </ContextMenu.Portal>
+      </ContextMenu.Root>
       <div className="queue-actions">
         {canRetry && (
           <button
@@ -380,6 +536,10 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
               <FolderOpen size={15} aria-hidden="true" />
               Browse files
             </button>
+            <button className="text-button" type="button" onClick={() => void useWorkspaceStore.getState().paste()}>
+              <ClipboardPaste size={15} aria-hidden="true" />
+              Paste ({MOD}V)
+            </button>
           </div>
         ) : (
           <Reorder.Group
@@ -424,8 +584,10 @@ function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: 
   const size = s.bytes !== null ? `about ${formatBytes(s.bytes)}` : null;
   // Upscaled pixels differ from the source by design; fidelity compares against the upscaled image.
   const upscaled = settings.upscale ? `Upscaled ${settings.upscale.factor}×` : null;
-  const vs = upscaled && fidelity ? `${fidelity} vs. upscaled` : fidelity;
-  return [upscaled, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
+  const resized = settings.maxEdge !== null && after.view.width !== (item.inspection?.info.width ?? 0) * (settings.upscale?.factor ?? 1) ? `${after.view.width} × ${after.view.height}` : null;
+  const changed = upscaled || resized;
+  const vs = changed && fidelity ? `${fidelity} vs. ${upscaled ? "upscaled" : "resized"}` : fidelity;
+  return [upscaled, resized, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
 }
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
@@ -436,12 +598,14 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   const smooth = useSpring("smooth");
   const snappy = useSpring("snappy");
   const gentle = useSpring("gentle");
-  const [compare, setCompare] = useState(false);
+  const compare = useWorkspaceStore((s) => s.compare);
+  const setCompare = useWorkspaceStore((s) => s.setCompare);
+  const removeItem = useWorkspaceStore((s) => s.removeItem);
   const [zoom, setZoom] = useState({ percent: 100, fitted: true });
   const [reload, setReload] = useState(0);
   const [before, setBefore] = useState<Loadable<ViewInfo>>(idle);
   const [after, setAfter] = useState<Loadable<AfterView>>(idle);
-  const controls = useRef<ViewerControls | null>(null);
+  const controls = viewerControls;
   const path = item?.inspection ? item.path : null;
   const settingsKey = JSON.stringify(settings);
   const saved =
@@ -520,7 +684,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [controls, setCompare]);
 
   const info = item?.inspection?.info;
   const hasView = !!before.value;
@@ -599,6 +763,8 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
         </div>
       </div>
 
+      <ContextMenu.Root>
+      <ContextMenu.Trigger asChild disabled={!item}>
       <motion.div
         className="preview-canvas"
         animate={isDragOver && !reduced ? { scale: 1.008 } : { scale: 1 }}
@@ -611,6 +777,18 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
             </div>
             <h2>This image can't be opened</h2>
             <p>{item.error?.message ?? before.error}</p>
+            <div className="empty-actions">
+              {before.error && item.status !== "unreadable" && (
+                <button className="text-button" type="button" onClick={() => setReload((r) => r + 1)}>
+                  <RotateCcw size={15} aria-hidden="true" />
+                  Try again
+                </button>
+              )}
+              <button className="text-button" type="button" onClick={() => removeItem(item.id)}>
+                <X size={15} aria-hidden="true" />
+                Remove from queue
+              </button>
+            </div>
           </div>
         ) : item ? (
           <Viewer
@@ -666,6 +844,9 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
               <FolderOpen size={16} aria-hidden="true" />
               Browse images
             </button>
+            <p className="empty-keys">
+              <kbd>{MOD}V</kbd> pastes a screenshot or copied files · <kbd>{MOD}K</kbd> shows every command
+            </p>
           </div>
         )}
         <motion.div
@@ -676,6 +857,33 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
           transition={gentle}
         />
       </motion.div>
+      </ContextMenu.Trigger>
+        {item && (
+          <ContextMenu.Portal>
+            <ContextMenu.Content className="menu" aria-label="Preview actions">
+              <MenuItem onSelect={() => setCompare((c) => !c)} shortcut="Space" disabled={!hasView}>
+                {compare ? "Hide comparison" : "Compare with the result"}
+              </MenuItem>
+              <ContextMenu.Separator className="menu-separator" />
+              <MenuItem onSelect={() => controls.current?.fit()} shortcut={`${MOD}0`} disabled={!hasView}>
+                Fit to window
+              </MenuItem>
+              <MenuItem onSelect={() => controls.current?.actualSize()} shortcut={`${MOD}1`} disabled={!hasView}>
+                Actual pixels
+              </MenuItem>
+              <MenuItem onSelect={() => controls.current?.zoomBy(2)} shortcut={`${MOD}+`} disabled={!hasView}>
+                Zoom in
+              </MenuItem>
+              <MenuItem onSelect={() => controls.current?.zoomBy(0.5)} shortcut={`${MOD}−`} disabled={!hasView}>
+                Zoom out
+              </MenuItem>
+              <ContextMenu.Separator className="menu-separator" />
+              <MenuItem onSelect={() => revealFile(item.path)}>Show original in folder</MenuItem>
+              <MenuItem onSelect={() => copyText(filePath(item.path), "Path")}>Copy path</MenuItem>
+            </ContextMenu.Content>
+          </ContextMenu.Portal>
+        )}
+      </ContextMenu.Root>
 
       <div className="preview-caption">
         {info ? (
@@ -785,10 +993,8 @@ function Inspector() {
     else if (w.suggestion) setFormat(w.suggestion);
   };
 
-  const chooseFolder = async () => {
-    const dir = await open({ directory: true, multiple: false });
-    if (typeof dir === "string") updateOutput({ dir });
-  };
+  const chooseFolder = chooseOutputFolder;
+  const retry = useWorkspaceStore((s) => s.retry);
 
   return (
     <aside className="inspector-panel" aria-label="Conversion settings">
@@ -800,6 +1006,8 @@ function Inspector() {
       </div>
 
       <div className="inspector-content">
+        <PresetSection />
+
         <section className="setting-section">
           <label className="field-label" htmlFor="format-select">
             Format
@@ -840,23 +1048,15 @@ function Inspector() {
           )}
 
           {spec?.lossless && spec.lossy && (
-            <div className="segmented" role="radiogroup" aria-label="Compression">
-              {[
+            <Segmented
+              label="Compression"
+              options={[
                 { value: true, label: "Lossless" },
                 { value: false, label: "Lossy" },
-              ].map((option) => (
-                <button
-                  key={option.label}
-                  type="button"
-                  role="radio"
-                  aria-checked={settings.lossless === option.value}
-                  className={settings.lossless === option.value ? "is-active" : ""}
-                  onClick={() => updateSettings({ lossless: option.value })}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
+              ]}
+              value={settings.lossless}
+              onChange={(lossless) => updateSettings({ lossless })}
+            />
           )}
 
           {lossy && (
@@ -883,6 +1083,8 @@ function Inspector() {
             </div>
           )}
         </section>
+
+        <SizeSection />
 
         <UpscaleSection />
 
@@ -945,6 +1147,13 @@ function Inspector() {
               <CircleAlert size={14} aria-hidden="true" />
               <span title={selected.error.detail}>{selected.error.message}</span>
             </p>
+            {selected.error.detail && <p className="field-hint error-detail">{selected.error.detail}</p>}
+            {isRetryable(selected) && (
+              <button type="button" className="text-button" onClick={() => void retry([selected.id])}>
+                <RotateCcw size={14} aria-hidden="true" />
+                Retry
+              </button>
+            )}
           </section>
         )}
 
@@ -984,8 +1193,9 @@ function Inspector() {
             value={output.template}
             spellCheck={false}
             onChange={(e) => updateOutput({ template: e.target.value })}
+            aria-describedby="name-template-hint"
           />
-          <p className="field-hint">
+          <p className="field-hint" id="name-template-hint">
             <code>{"{name}"}</code> original name · <code>{"{w}"}</code> <code>{"{h}"}</code> size ·{" "}
             <code>{"{format}"}</code>
           </p>
@@ -1046,7 +1256,7 @@ function RunFooter({ formatName }: { formatName: string }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const tag = (event.target as HTMLElement).tagName;
-      if (event.key === "Enter" && !["INPUT", "SELECT", "TEXTAREA", "BUTTON"].includes(tag) && pending.length) {
+      if (event.key === "Enter" && !isTyping(event) && tag !== "BUTTON" && !(event.target as HTMLElement).getAttribute("role") && pending.length) {
         void convert();
       }
     };
@@ -1176,20 +1386,12 @@ function UpscaleSection() {
       <Toggle checked={upscale !== null} onChange={toggle} label="Upscale before saving" />
       {upscale && (
         <>
-          <div className="segmented" role="radiogroup" aria-label="Upscale factor">
-            {([2, 3, 4] as const).map((factor) => (
-              <button
-                key={factor}
-                type="button"
-                role="radio"
-                aria-checked={upscale.factor === factor}
-                className={upscale.factor === factor ? "is-active" : ""}
-                onClick={() => change({ factor })}
-              >
-                {factor}×
-              </button>
-            ))}
-          </div>
+          <Segmented
+            label="Upscale factor"
+            options={([2, 3, 4] as const).map((factor) => ({ value: factor, label: `${factor}×` }))}
+            value={upscale.factor}
+            onChange={(factor) => change({ factor })}
+          />
           <label className="field-label field-label-spaced" htmlFor="upscale-model">
             Method
           </label>
@@ -1234,6 +1436,196 @@ function UpscaleSection() {
             </div>
           )}
           <p className="field-hint">{status}</p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function PresetSection() {
+  const formats = useWorkspaceStore((s) => s.formats);
+  const settings = useWorkspaceStore((s) => s.settings);
+  const custom = useWorkspaceStore((s) => s.customPresets);
+  const applySettings = useWorkspaceStore((s) => s.applySettings);
+  const savePreset = useWorkspaceStore((s) => s.savePreset);
+  const deletePreset = useWorkspaceStore((s) => s.deletePreset);
+  const notify = useWorkspaceStore((s) => s.notify);
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState("");
+  const presets = [...BUILT_IN_PRESETS, ...custom];
+  const active = matchPreset([...custom, ...BUILT_IN_PRESETS], formats, settings);
+
+  const save = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    savePreset(trimmed);
+    notify(`Saved the preset “${trimmed}”.`);
+    setNaming(false);
+    setName("");
+  };
+
+  return (
+    <section className="setting-section" aria-label="Preset">
+      <label className="field-label" htmlFor="preset-select">
+        Preset
+      </label>
+      <div className="preset-row">
+        <div className="select-wrap">
+          <select
+            id="preset-select"
+            value={active?.id ?? ""}
+            onChange={(e) => {
+              const preset = presets.find((p) => p.id === e.target.value);
+              if (preset) applySettings(preset.settings(formats));
+            }}
+          >
+            {!active && (
+              <option value="" disabled>
+                Custom settings
+              </option>
+            )}
+            <optgroup label="Built in">
+              {BUILT_IN_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </optgroup>
+            {custom.length > 0 && (
+              <optgroup label="Yours">
+                {custom.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+          <ChevronDown size={15} aria-hidden="true" />
+        </div>
+        {active?.custom ? (
+          <Hint label="Delete this preset">
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={`Delete preset ${active.name}`}
+              onClick={() => {
+                deletePreset(active.id);
+                notify(`Deleted the preset “${active.name}”.`);
+              }}
+            >
+              <Trash2 size={16} aria-hidden="true" />
+            </button>
+          </Hint>
+        ) : (
+          <Hint label={active ? "These settings are already a preset" : "Save these settings as a preset"}>
+            <button
+              className="icon-button"
+              type="button"
+              aria-label="Save these settings as a preset"
+              aria-expanded={naming}
+              disabled={!!active}
+              onClick={() => setNaming(true)}
+            >
+              <BookmarkPlus size={16} aria-hidden="true" />
+            </button>
+          </Hint>
+        )}
+      </div>
+      {naming && !active ? (
+        <form className="preset-save" onSubmit={save}>
+          <input
+            className="text-input"
+            autoFocus
+            aria-label="Preset name"
+            placeholder="Preset name"
+            value={name}
+            maxLength={60}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setNaming(false);
+              }
+            }}
+          />
+          <button type="submit" className="text-button" disabled={!name.trim()}>
+            Save
+          </button>
+          <button type="button" className="text-button" onClick={() => setNaming(false)}>
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <p className="field-hint">{active ? active.description : "Your own mix of settings. Save it to use it again."}</p>
+      )}
+    </section>
+  );
+}
+
+const SIZE_CHOICES = [1080, 2048, 3840] as const;
+
+function SizeSection() {
+  const maxEdge = useWorkspaceStore((s) => s.settings.maxEdge);
+  const upscale = useWorkspaceStore((s) => s.settings.upscale);
+  const updateSettings = useWorkspaceStore((s) => s.updateSettings);
+  const last = useRef(2048);
+  const [draft, setDraft] = useState(String(maxEdge ?? last.current));
+  useEffect(() => {
+    if (maxEdge !== null) setDraft(String(maxEdge));
+  }, [maxEdge]);
+
+  const toggle = (on: boolean) => {
+    if (on) updateSettings({ maxEdge: last.current });
+    else {
+      if (maxEdge !== null) last.current = maxEdge;
+      updateSettings({ maxEdge: null });
+    }
+  };
+  const commit = () => {
+    const value = Math.round(Number(draft));
+    if (Number.isFinite(value) && value >= 16 && value <= 65535) updateSettings({ maxEdge: value });
+    else setDraft(String(maxEdge ?? last.current));
+  };
+
+  return (
+    <section className="setting-section" aria-label="Size">
+      <p className="field-label">Size</p>
+      <Toggle checked={maxEdge !== null} onChange={toggle} label="Limit the long edge" />
+      {maxEdge !== null && (
+        <>
+          <Segmented
+            label="Long edge"
+            options={[
+              ...SIZE_CHOICES.map((v) => ({ value: String(v), label: `${v}` })),
+              ...(SIZE_CHOICES.includes(maxEdge as (typeof SIZE_CHOICES)[number]) ? [] : [{ value: String(maxEdge), label: String(maxEdge) }]),
+            ]}
+            value={String(maxEdge)}
+            onChange={(v) => updateSettings({ maxEdge: Number(v) })}
+          />
+          <div className="size-input-row">
+            <label className="field-label" htmlFor="max-edge">
+              Long edge
+            </label>
+            <input
+              id="max-edge"
+              className="text-input size-input"
+              type="number"
+              inputMode="numeric"
+              min={16}
+              max={65535}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commit}
+              onKeyDown={(e) => e.key === "Enter" && commit()}
+              aria-describedby="max-edge-hint"
+            />
+            <span className="muted">px</span>
+          </div>
+          <p className="field-hint" id="max-edge-hint">
+            Larger images shrink with Lanczos3 in linear light{upscale ? ", after upscaling" : ""}; smaller ones keep their size.
+          </p>
         </>
       )}
     </section>

@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod codecs;
 pub mod color;
 pub mod commands;
@@ -45,6 +46,7 @@ pub fn run() {
             commands::open_result_view,
             commands::view_tile,
             commands::upscaler_status,
+            commands::paste_clipboard,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

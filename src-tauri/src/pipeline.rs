@@ -41,6 +41,9 @@ pub struct ConvertSettings {
     /// Upscale before saving. `None` keeps the source's size.
     #[serde(default)]
     pub upscale: Option<UpscaleSettings>,
+    /// Shrink so the long edge is at most this many pixels (after any upscaling). Never enlarges.
+    #[serde(default)]
+    pub max_edge: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -105,6 +108,35 @@ pub fn inspect_decoded(decoded: &Decoded, bytes: &[u8]) -> Inspection {
             && decoded.meta.exif.is_none()
             && codecs::generic::tiff_has_exif_ifd(bytes),
     }
+}
+
+/// Fitting within a long edge: what size the result takes.
+fn plan_fit(info: &SourceInfo, u: Option<&UpscaleSettings>, max: u32, target: &registry::FormatSpec) -> Vec<Warning> {
+    if info.animated && target.animation {
+        return vec![warn(
+            "resizeAnimation",
+            Severity::Warn,
+            "Animations aren't resized: the frames keep their size.",
+            None,
+        )];
+    }
+    let f = u.map_or(1, UpscaleSettings::factor);
+    let (w, h) = (info.width.saturating_mul(f), info.height.saturating_mul(f));
+    let (ow, oh) = upscale::fit_size(w, h, max);
+    if (ow, oh) == (w, h) {
+        return vec![warn(
+            "resizeKept",
+            Severity::Info,
+            format!("Already within {max} px, so the size is kept ({w} × {h})."),
+            None,
+        )];
+    }
+    vec![warn(
+        "resized",
+        Severity::Info,
+        format!("Resized to {ow} × {oh} (long edge {max} px) with Lanczos3 in linear light."),
+        None,
+    )]
 }
 
 /// Upscaling: whether it can run, and what it will do.
@@ -318,6 +350,9 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
 
     if let Some(u) = &s.upscale {
         w.extend(plan_upscale(info, u, target));
+    }
+    if let Some(max) = s.max_edge {
+        w.extend(plan_fit(info, s.upscale.as_ref(), max, target));
     }
 
     let m = &src.metadata;
@@ -1032,6 +1067,9 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
         sized.width *= u.factor();
         sized.height *= u.factor();
     }
+    if let Some(max) = s.max_edge.filter(|_| !(keeps_animation && decoded.info.animated)) {
+        (sized.width, sized.height) = upscale::fit_size(sized.width, sized.height, max);
+    }
     let Some(target) = output_path(source, &sized, s, o, cx.claimed)? else {
         return Ok(ConvertReport {
             source: source.to_path_buf(),
@@ -1044,10 +1082,10 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
         });
     };
     let finish = || -> Result<(Vec<u8>, Option<VerifyReport>)> {
-        let decoded = if s.upscale.is_some() {
+        let decoded = if s.upscale.is_some() || s.max_edge.is_some() {
             (cx.checkpoint)(Stage::Upscaling, 0.0)?;
             let progress = |f: f32| (cx.checkpoint)(Stage::Upscaling, f);
-            upscale::apply(decoded, s.upscale.as_ref(), keeps_animation, &progress)?
+            upscale::apply_all(decoded, s.upscale.as_ref(), s.max_edge, keeps_animation, &progress)?
         } else {
             decoded
         };

@@ -53,6 +53,8 @@ resvg = { version = "0.51.0", default-features = false, features = ["text", "sys
 pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 flate2 = "1.1.11"
 libwebp-sys = "0.9.6"
+# Clipboard paste (copied files and pictures). MIT OR Apache-2.0.
+arboard = "3.7.0"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

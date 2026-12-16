@@ -652,6 +652,88 @@ pub fn apply(
     Ok(decoded)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Fitting within a size (downscaling only).
+
+/// The size `w × h` takes when its long edge is held to `max_edge`, keeping the aspect ratio.
+/// Never enlarges; never goes below one pixel.
+pub fn fit_size(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
+    let long = w.max(h);
+    if max_edge == 0 || long <= max_edge {
+        return (w, h);
+    }
+    let k = f64::from(max_edge) / f64::from(long);
+    let scale = |v: u32| if v == long { max_edge } else { ((f64::from(v) * k).round() as u32).max(1) };
+    (scale(w), scale(h))
+}
+
+/// Shrink `img` so its long edge is at most `max_edge`, with Lanczos3 in linear light, keeping
+/// the source's depth, layout and (for float images) every value.
+pub fn fit(img: &DynamicImage, max_edge: u32) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    let (ow, oh) = fit_size(w, h, max_edge);
+    if (ow, oh) == (w, h) {
+        return img.clone();
+    }
+    let float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
+    let src = match img {
+        DynamicImage::ImageRgb32F(b) => Rgba32FImage::from_fn(w, h, |x, y| {
+            let p = b.get_pixel(x, y);
+            Rgba([p[0], p[1], p[2], 1.0])
+        }),
+        DynamicImage::ImageRgba32F(b) => b.clone(),
+        _ => img.to_rgba32f(),
+    };
+    let out = resize(&src, ow, oh, !float);
+    let (gray, alpha) = (!img.color().has_color(), img.color().has_alpha());
+    let sixteen = img.color().bytes_per_pixel() / img.color().channel_count() == 2;
+    let rgba = DynamicImage::ImageRgba32F(out);
+    match (float, sixteen, gray, alpha) {
+        (true, _, _, true) => rgba,
+        (true, _, _, false) => {
+            let rgba = rgba.into_rgba32f();
+            DynamicImage::ImageRgb32F(ImageBuffer::from_fn(ow, oh, |x, y| {
+                let p = rgba.get_pixel(x, y);
+                image::Rgb([p[0], p[1], p[2]])
+            }))
+        }
+        (false, false, true, false) => DynamicImage::ImageLuma8(rgba.to_luma8()),
+        (false, false, true, true) => DynamicImage::ImageLumaA8(rgba.to_luma_alpha8()),
+        (false, false, false, false) => DynamicImage::ImageRgb8(rgba.to_rgb8()),
+        (false, false, false, true) => DynamicImage::ImageRgba8(rgba.to_rgba8()),
+        (false, true, true, false) => DynamicImage::ImageLuma16(rgba.to_luma16()),
+        (false, true, true, true) => DynamicImage::ImageLumaA16(rgba.to_luma_alpha16()),
+        (false, true, false, false) => DynamicImage::ImageRgb16(rgba.to_rgb16()),
+        (false, true, false, true) => DynamicImage::ImageRgba16(rgba.to_rgba16()),
+    }
+}
+
+/// Upscale (when `upscale` is set), then fit within `max_edge` (when set): the size the
+/// conversion saves at. Animations kept as animations keep their size.
+pub fn apply_all(
+    decoded: Decoded,
+    upscale: Option<&UpscaleSettings>,
+    max_edge: Option<u32>,
+    keeps_animation: bool,
+    progress: &(dyn Fn(f32) -> Result<()> + Sync),
+) -> Result<Decoded> {
+    let mut decoded = apply(decoded, upscale, keeps_animation, progress)?;
+    let Some(max) = max_edge else { return Ok(decoded) };
+    if keeps_animation && !decoded.frames.is_empty() {
+        return Ok(decoded);
+    }
+    if fit_size(decoded.info.width, decoded.info.height, max) == (decoded.info.width, decoded.info.height) {
+        return Ok(decoded);
+    }
+    decoded.image = fit(&decoded.image, max);
+    decoded.frames.clear();
+    decoded.info.width = decoded.image.width();
+    decoded.info.height = decoded.image.height();
+    decoded.info.frames = 1;
+    decoded.info.animated = false;
+    Ok(decoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,6 +748,29 @@ mod tests {
                 assert!((sum - 1.0).abs() < 1e-5, "n={n} x={x}: {sum}");
             }
         }
+    }
+
+    /// Fitting shrinks to the long edge, never enlarges, and keeps depth, layout and HDR values.
+    #[test]
+    fn fit_shrinks_to_the_long_edge_keeping_depth() {
+        assert_eq!(fit_size(4000, 3000, 2048), (2048, 1536));
+        assert_eq!(fit_size(3000, 4000, 2048), (1536, 2048));
+        assert_eq!(fit_size(800, 600, 2048), (800, 600));
+        assert_eq!(fit_size(5000, 1, 100), (100, 1));
+        let grad = image::ImageBuffer::from_fn(400, 300, |x, y| image::LumaA([(x * 163) as u16, (y * 200) as u16]));
+        let out = fit(&DynamicImage::ImageLumaA16(grad), 200);
+        assert_eq!((out.width(), out.height()), (200, 150));
+        assert!(out.as_luma_alpha16().is_some(), "16-bit gray + alpha kept");
+        let hdr = image::ImageBuffer::from_pixel(64, 32, image::Rgb([4.0f32, 0.5, 0.0]));
+        let out = fit(&DynamicImage::ImageRgb32F(hdr), 16);
+        let p = out.as_rgb32f().expect("float RGB kept").get_pixel(8, 4);
+        assert!((p[0] - 4.0).abs() < 1e-3 && (p[1] - 0.5).abs() < 1e-3, "{p:?}");
+        // A sharp black/white edge averages in linear light: 50% coverage → ~0.735 sRGB, not 0.5.
+        let edge = image::ImageBuffer::from_fn(64, 2, |x, _| image::Rgb([if x % 2 == 0 { 255u8 } else { 0 }; 3]));
+        let out = fit(&DynamicImage::ImageRgb8(edge), 32);
+        let row: Vec<u32> = (4..28).map(|x| u32::from(out.as_rgb8().unwrap().get_pixel(x, 0)[0])).collect();
+        let v = row.iter().sum::<u32>() / row.len() as u32;
+        assert!((170..=200).contains(&v), "linear-light average expected, got {v}");
     }
 
     #[test]

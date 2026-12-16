@@ -237,6 +237,22 @@ pub fn view_tile(id: u64, level: u32, x: u32, y: u32, views: State<'_, Arc<Views
     Ok(Response::new(views.tile(id, level, x, y)?))
 }
 
+/// What the clipboard holds, as paths to queue: copied files as they are, or a copied picture
+/// (a screenshot, an image copied in a browser) saved as a lossless PNG in
+/// Pictures/Pictotoy/Pasted, so the result can be saved next to it. Empty when there's neither.
+#[tauri::command]
+pub async fn paste_clipboard(app: AppHandle) -> Result<Vec<PathBuf>> {
+    use tauri::Manager;
+    let folder = app
+        .path()
+        .picture_dir()
+        .or_else(|_| app.path().app_cache_dir())
+        .map_err(|e| Error::Clipboard(format!("There's no folder to save the pasted image in ({e}).")))?
+        .join("Pictotoy")
+        .join("Pasted");
+    blocking(move || crate::clipboard::paste(&folder)).await
+}
+
 /// Whether AI upscaling can run here, and on which GPU. Waits for the start-up probe.
 #[tauri::command]
 pub async fn upscaler_status() -> Result<crate::upscale::UpscalerStatus> {

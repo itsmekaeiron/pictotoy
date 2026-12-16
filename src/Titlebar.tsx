@@ -1,8 +1,9 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { Copy, Layers2, Minus, Settings2, ShieldCheck, Square, X } from "lucide-react";
+import { Copy, Layers2, Minus, Command, ShieldCheck, Square, X } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
+import { useWorkspaceStore } from "./store";
 
 export type Platform = "macos" | "windows" | "linux";
 
@@ -51,9 +52,15 @@ export function Titlebar({ platform }: { platform: Platform }) {
           <ShieldCheck size={14} aria-hidden="true" />
           Offline
         </span>
-        <Hint label="Settings">
-          <button className="icon-button" type="button" aria-label="Settings">
-            <Settings2 size={16} aria-hidden="true" />
+        <Hint label={`All commands (${platform === "macos" ? "⌘" : "Ctrl+"}K)`}>
+          <button
+            className="icon-button"
+            type="button"
+            aria-label="Show all commands"
+            aria-keyshortcuts={platform === "macos" ? "Meta+K" : "Control+K"}
+            onClick={() => useWorkspaceStore.getState().setPaletteOpen(true)}
+          >
+            <Command size={16} aria-hidden="true" />
           </button>
         </Hint>
       </div>

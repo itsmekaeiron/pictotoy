@@ -34,6 +34,9 @@ pub enum Error {
     /// Upscaling failed or can't run; the text is written for the user.
     #[error("upscaling: {0}")]
     Upscale(String),
+    /// Reading the clipboard failed; the text is written for the user.
+    #[error("clipboard: {0}")]
+    Clipboard(String),
     #[error("cancelled")]
     Cancelled,
     #[error("the view is no longer in memory")]
@@ -67,6 +70,7 @@ impl Error {
             Self::WouldOverwriteSource(_) => "overwriteSource",
             Self::Color(_) => "color",
             Self::Upscale(_) => "upscale",
+            Self::Clipboard(_) => "clipboard",
             Self::Cancelled => "cancelled",
             Self::ViewExpired => "viewExpired",
             Self::Internal(_) => "internal",
@@ -108,6 +112,7 @@ impl Error {
                 }
                 s
             }
+            Self::Clipboard(why) => why.clone(),
             Self::Cancelled => "Cancelled.".into(),
             Self::ViewExpired => "The preview needs to be reloaded.".into(),
             Self::Internal(_) => "Something went wrong inside Pictotoy.".into(),

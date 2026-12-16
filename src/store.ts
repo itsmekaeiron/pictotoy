@@ -14,6 +14,7 @@ import {
   type UiError,
   type Warning,
 } from "./ipc";
+import { deleteCustomPreset, loadCustomPresets, saveCustomPreset, type Preset } from "./presets";
 
 export type ItemStatus =
   | "inspecting"
@@ -62,6 +63,21 @@ type WorkspaceStore = {
   batchIds: number[];
   paused: boolean;
   history: Snapshot[];
+  /** Compare view on (the canvas shows original | result). */
+  compare: boolean;
+  paletteOpen: boolean;
+  customPresets: Preset[];
+  /** A short message for the status toast. */
+  notice: { id: number; message: string } | null;
+  setCompare: (compare: boolean | ((current: boolean) => boolean)) => void;
+  setPaletteOpen: (open: boolean) => void;
+  notify: (message: string) => void;
+  /** Replace all settings at once (presets). */
+  applySettings: (settings: ConvertSettings) => void;
+  savePreset: (name: string) => string;
+  deletePreset: (id: string) => void;
+  /** Queue what the clipboard holds: copied files, or a copied picture. */
+  paste: () => Promise<void>;
   init: () => () => void;
   addPaths: (paths: string[]) => Promise<void>;
   removeItem: (id: string) => void;
@@ -245,12 +261,56 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       background: [255, 255, 255],
       verify: true,
       upscale: null,
+      maxEdge: null,
     },
     upscaler: null,
     output: { dir: null, template: "{name}", conflict: "rename" },
     batchIds: [],
     paused: false,
     history: [],
+    compare: false,
+    paletteOpen: false,
+    customPresets: loadCustomPresets(),
+    notice: null,
+
+    setCompare: (compare) =>
+      set((state) => ({ compare: typeof compare === "function" ? compare(state.compare) : compare })),
+
+    setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+
+    notify: (message) => {
+      const id = Date.now();
+      set({ notice: { id, message } });
+      setTimeout(() => {
+        if (get().notice?.id === id) set({ notice: null });
+      }, 5000);
+    },
+
+    applySettings: (settings) => {
+      set({ settings });
+      void replan();
+    },
+
+    savePreset: (name) => {
+      const { presets, id } = saveCustomPreset(name, get().settings);
+      set({ customPresets: presets });
+      return id;
+    },
+
+    deletePreset: (id) => set({ customPresets: deleteCustomPreset(id) }),
+
+    paste: async () => {
+      try {
+        const paths = await ipc.pasteClipboard();
+        if (paths.length === 0) {
+          get().notify("The clipboard has no picture or image files to add.");
+          return;
+        }
+        await get().addPaths(paths);
+      } catch (error) {
+        get().notify(toUiError(error).message);
+      }
+    },
 
     init: () => {
       void ipc.listFormats().then((formats) => set({ formats }));

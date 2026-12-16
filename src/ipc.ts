@@ -116,6 +116,8 @@ export type ConvertSettings = {
   background: [number, number, number];
   verify: boolean;
   upscale: UpscaleSettings | null;
+  /** Shrink so the long edge is at most this many pixels (after upscaling). Never enlarges. */
+  maxEdge: number | null;
 };
 
 export type Conflict = "rename" | "overwrite" | "skip";
@@ -198,6 +200,8 @@ export const ipc = {
   listFormats: () => invoke<FormatEntry[]>("list_formats"),
   /** Waits for the start-up GPU probe (a second or two on first launch). */
   upscalerStatus: () => invoke<UpscalerStatus>("upscaler_status"),
+  /** Paths for what the clipboard holds: copied files, or a copied picture saved as a PNG. */
+  pasteClipboard: () => invoke<string[]>("paste_clipboard"),
   expandPaths: (paths: string[]) => invoke<string[]>("expand_paths", { paths }),
   inspect: (path: string) => invoke<Inspection>("inspect", { path }),
   plan: (paths: string[], settings: ConvertSettings) =>

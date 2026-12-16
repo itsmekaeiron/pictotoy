@@ -199,15 +199,17 @@ impl Views {
 fn upscaled(path: &Path, decoded: Decoded, s: &ConvertSettings) -> Result<Decoded> {
     type Last = Option<(String, Arc<Decoded>)>;
     static LAST: Mutex<Last> = Mutex::new(None);
-    let Some(u) = &s.upscale else { return Ok(decoded) };
+    if s.upscale.is_none() && s.max_edge.is_none() {
+        return Ok(decoded);
+    }
     let keeps_animation = registry::spec(s.format).animation;
-    let key = format!("{}|{:?}|{u:?}|{keeps_animation}", path.display(), modified(path));
+    let key = format!("{}|{:?}|{:?}|{:?}|{keeps_animation}", path.display(), modified(path), s.upscale, s.max_edge);
     if let Some((k, d)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if *k == key {
             return Ok(Decoded::clone(d));
         }
     }
-    let up = crate::upscale::apply(decoded, Some(u), keeps_animation, &|_| Ok(()))?;
+    let up = crate::upscale::apply_all(decoded, s.upscale.as_ref(), s.max_edge, keeps_animation, &|_| Ok(()))?;
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::new(up.clone())));
     Ok(up)
 }
@@ -445,6 +447,7 @@ mod tests {
             background: [255, 255, 255],
             verify: false,
             upscale: None,
+            max_edge: None,
         };
         let lossy = views.open_result(&path, &s, DisplaySpace::Srgb).unwrap();
         assert!(lossy.stats.encoded && lossy.stats.bytes.unwrap() > 0 && lossy.stats.psnr.unwrap() > 35.0);

@@ -131,6 +131,7 @@ fn settings(format: FormatId, lossless: bool) -> ConvertSettings {
         background: [255, 255, 255],
         verify: true,
         upscale: None,
+        max_edge: None,
     }
 }
 
@@ -1177,6 +1178,45 @@ mod formats {
         info.info.animated = true;
         s.format = FormatId::Gif;
         assert!(pipeline::plan(&info, &s).iter().any(|w| w.kind == "upscaleAnimation"));
+    }
+
+    /// A size limit shrinks before saving (after any upscaling), names the file for the new size,
+    /// keeps smaller images as they are, and leaves animations kept as animations alone.
+    #[test]
+    fn conversions_fit_within_a_long_edge() {
+        use crate::upscale::{Model, UpscaleSettings};
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("wide.png");
+        let wide = image::RgbImage::from_fn(400, 100, |x, y| image::Rgb([(x % 256) as u8, (y * 2) as u8, 90]));
+        wide.save(&src).unwrap();
+        let mut s = settings(FormatId::Png, true);
+        s.max_edge = Some(200);
+        let o = pipeline::OutputSettings { dir: None, template: "{name}-{w}x{h}".into(), conflict: pipeline::Conflict::Rename };
+        let report = pipeline::convert(&src, &s, &o).unwrap();
+        assert_eq!(report.output.unwrap().file_name().unwrap().to_string_lossy(), "wide-200x50.png");
+        let v = report.verify.unwrap();
+        assert_eq!((v.width, v.height), (200, 50));
+        assert!(report.warnings.iter().any(|w| w.kind == "resized"));
+
+        // Upscaled 2× to 800 × 200, then fit to 600 × 150.
+        s.upscale = Some(UpscaleSettings { factor: 2, model: Model::Lanczos, denoise: 100 });
+        s.max_edge = Some(600);
+        let report = pipeline::convert(&src, &s, &o).unwrap();
+        assert_eq!(report.output.unwrap().file_name().unwrap().to_string_lossy(), "wide-600x150.png");
+
+        // Already within the limit: the size is kept and said so.
+        s.upscale = None;
+        s.max_edge = Some(1000);
+        let report = pipeline::convert(&src, &s, &o).unwrap();
+        assert_eq!(report.verify.unwrap().width, 400);
+        assert!(report.warnings.iter().any(|w| w.kind == "resizeKept"));
+
+        let mut info = pipeline::inspect_decoded(&decoded(DynamicImage::ImageRgb8(wide)), b"");
+        info.info.animated = true;
+        s.format = FormatId::Gif;
+        s.max_edge = Some(100);
+        assert!(pipeline::plan(&info, &s).iter().any(|w| w.kind == "resizeAnimation"));
     }
 
     #[test]
