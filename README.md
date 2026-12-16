@@ -44,13 +44,31 @@ ICO/CUR/ICNS, GIF/APNG/animated WebP, BMP, QOI, TGA, DDS, PNM, Radiance HDR and 
 | OpenEXR | ✓ | ✓ | Written as linear BT.709 32-bit float. |
 | PDF | ✓ | ✓ | Each page is its own queue item, rendered at 300 dpi by PDFium. Written as one page holding the image, its ICC profile, alpha and XMP. |
 | HEIC | ✓ | — | See [HEIC decoding](#heic-decoding). Live Photos give their still. |
-| Camera raw | ✓ | — | LibRaw, developed with the camera's white balance into 16-bit Rec. 2020; EXIF rebuilt from the raw's tags. DNG/ProRAW, CR2/CR3, NEF, ARW, RAF, ORF, RW2 and more. |
+| Camera raw | ✓ | — | LibRaw, developed with the camera's white balance into 16-bit Rec. 2020; EXIF rebuilt from the raw's tags. DNG/ProRAW, CR2/CR3, NEF, ARW, RAF, ORF, RW2 and more. ProRAW from the iPhone 16 Pro on (DNG 1.7, JPEG XL tiles) is developed by our own decoder (see below). |
 | PSD / PSB | ✓ | — | The flattened composite, at its bit depth, with alpha, ICC, EXIF and XMP. CMYK is converted with its embedded profile. |
 | SVG / SVGZ | ✓ | — | resvg at 300 dpi. External files are never loaded. |
 | CUR, TGA, DDS, PNM, Radiance HDR | ✓ | — | |
 | JPEG XR | ✓ | — | Windows only (WIC). |
 
 Formats whose library is missing from a build show as unavailable, with the reason.
+
+### iPhone ProRAW with JPEG XL tiles
+
+Since the iPhone 16 Pro, ProRAW is DNG 1.7: already-demosaiced linear RGB in 1008 px tiles,
+each compressed with JPEG XL. LibRaw reads these only when built with Adobe's DNG SDK, so
+[dng.rs](src-tauri/src/codecs/dng.rs) develops them by the DNG spec:
+
+1. Decode the tiles with jxl-oxide, then apply the LinearizationTable.
+2. Convert camera RGB to XYZ using the interpolated ColorMatrix, AnalogBalance and the
+   as-shot white.
+3. Apply BaselineExposure, then the ProfileGainTableMap (Apple's local tone mapping), in linear
+   ProPhoto.
+4. Apply the ProfileToneCurve, hue-preserving.
+5. Output 16-bit Rec. 2020, like the LibRaw path.
+
+Against the JPEG preview Apple embeds, our render matches tone and brightness (about 26–28 dB
+PSNR). It is slightly warmer: Apple neutralizes mixed lighting further than the file's as-shot
+white balance does.
 
 ## How the viewer works
 
@@ -269,6 +287,8 @@ and camera metadata (CC0 samples from [raw.pixls.us](https://raw.pixls.us) work 
 - JPEG XL output is a still image; animated sources should go to WebP, PNG or GIF.
 - JPEG XR reads only on Windows. HEIC can't be written (see above).
 - Raws are developed with fixed settings (camera white balance, no exposure or noise controls).
+- JPEG XL DNGs: opcode lists (lens corrections) and ProfileHueSatMap/LookTable are not applied.
+  Apple's ProRAW files use neither in the main image.
 
 ## Project layout
 

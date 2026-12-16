@@ -1,5 +1,5 @@
 //! Writes a fresh EXIF block (little-endian TIFF) from a list of fields. Used where a source
-//! reports camera facts but has no EXIF block we can carry over as-is (camera raw via LibRaw).
+//! reports camera facts but has no EXIF block we can carry over as-is (camera raws).
 
 /// A field value, by TIFF type.
 #[derive(Debug, Clone)]
@@ -9,6 +9,12 @@ pub enum Value {
     Short(u16),
     Long(u32),
     Rational(Vec<(u32, u32)>),
+    /// A field copied from another TIFF: its type, count and value bytes (little-endian).
+    Raw {
+        ty: u16,
+        count: u32,
+        bytes: Vec<u8>,
+    },
 }
 
 impl Value {
@@ -19,6 +25,7 @@ impl Value {
             Value::Short(_) => 3,
             Value::Long(_) => 4,
             Value::Rational(_) => 5,
+            Value::Raw { ty, .. } => *ty,
         }
     }
 
@@ -36,6 +43,7 @@ impl Value {
                 v.len() as u32,
                 v.iter().flat_map(|(n, d)| n.to_le_bytes().into_iter().chain(d.to_le_bytes())).collect(),
             ),
+            Value::Raw { count, bytes, .. } => (*count, bytes.clone()),
         }
     }
 }

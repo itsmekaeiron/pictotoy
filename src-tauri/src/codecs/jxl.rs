@@ -223,7 +223,7 @@ pub fn encode(_image: &DynamicImage, _meta: &Metadata, _opts: &JxlOptions) -> Re
 }
 
 /// CICP codes for an enumerated JPEG XL color encoding (D65 RGB with a standard curve).
-fn enum_cicp(encoding: &jxl_oxide::color::ColourEncoding) -> Option<Cicp> {
+pub(super) fn enum_cicp(encoding: &jxl_oxide::color::ColourEncoding) -> Option<Cicp> {
     use jxl_oxide::color::{ColourEncoding, ColourSpace, Primaries, TransferFunction, WhitePoint};
     let ColourEncoding::Enum(e) = encoding else { return None };
     if e.colour_space != ColourSpace::Rgb || e.white_point != WhitePoint::D65 {

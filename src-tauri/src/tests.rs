@@ -1020,6 +1020,123 @@ mod formats {
         assert!(checked > 0);
     }
 
+    /// A DNG 1.7 linear raw with JPEG XL tiles (iPhone 16 Pro ProRAW layout), built here: tiles
+    /// encoded by libjxl, a ColorMatrix that makes camera RGB equal linear ProPhoto, and a
+    /// rotation. Neutral camera values must come out neutral, at the sRGB-curve level, upright.
+    #[cfg(feature = "libjxl")]
+    #[test]
+    fn jpeg_xl_linear_dngs_develop() {
+        use image::{ImageBuffer, Rgb};
+
+        let (w, h, tile) = (80u32, 48u32, 32u32);
+        // Gray ramp across, with a saturated red block at the top left.
+        let src: ImageBuffer<Rgb<u16>, Vec<u16>> = ImageBuffer::from_fn(w, h, |x, y| {
+            if x < 16 && y < 16 {
+                Rgb([40000, 4000, 4000])
+            } else {
+                let v = (u32::from(u16::MAX) * x / (w - 1)) as u16;
+                Rgb([v, v, v])
+            }
+        });
+        let (across, down) = (w.div_ceil(tile), h.div_ceil(tile));
+        let mut tiles = Vec::new();
+        for ty in 0..down {
+            for tx in 0..across {
+                let t = ImageBuffer::from_fn(tile, tile, |x, y| {
+                    *src.get_pixel((tx * tile + x).min(w - 1), (ty * tile + y).min(h - 1))
+                });
+                let opts = codecs::jxl::JxlOptions { lossless: true, quality: 100 };
+                tiles.push(codecs::jxl::encode(&DynamicImage::ImageRgb16(t), &Default::default(), &opts).unwrap());
+            }
+        }
+
+        // XYZ (D50) → linear ProPhoto as the ColorMatrix, so camera RGB is linear ProPhoto.
+        let cm = [1.3459433, -0.2556075, -0.0511118, -0.5445989, 1.5081673, 0.0205351, 0.0, 0.0, 1.2118128];
+        let srational = |v: f64| {
+            let mut b = ((v * 1e7).round() as i32).to_le_bytes().to_vec();
+            b.extend(10_000_000i32.to_le_bytes());
+            b
+        };
+        let n = tiles.len() as u32;
+        let le32 = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let mut fields: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+            (254, 4, 1, le32(&[0])),
+            (256, 4, 1, le32(&[w])),
+            (257, 4, 1, le32(&[h])),
+            (258, 3, 3, [16u16, 16, 16].iter().flat_map(|v| v.to_le_bytes()).collect()),
+            (259, 3, 1, 52546u16.to_le_bytes().to_vec()),
+            (262, 3, 1, 34892u16.to_le_bytes().to_vec()),
+            (271, 2, 6, b"Maker\0".to_vec()),
+            (274, 3, 1, 6u16.to_le_bytes().to_vec()), // rotate 90° clockwise to view
+            (277, 3, 1, 3u16.to_le_bytes().to_vec()),
+            (322, 4, 1, le32(&[tile])),
+            (323, 4, 1, le32(&[tile])),
+            (324, 4, n, Vec::new()), // offsets, filled in below
+            (325, 4, n, le32(&tiles.iter().map(|t| t.len() as u32).collect::<Vec<_>>())),
+            (50706, 1, 4, vec![1, 7, 0, 0]),
+            (50721, 10, 9, cm.iter().flat_map(|&v| srational(v)).collect()),
+            (50728, 5, 3, [1u32, 1, 1, 1, 1, 1].iter().flat_map(|v| v.to_le_bytes()).collect()),
+            (50778, 3, 1, 23u16.to_le_bytes().to_vec()), // D50
+        ];
+        let table_len = 2 + fields.len() * 12 + 4;
+        let out_of_line: usize =
+            fields.iter().map(|f| if f.0 == 324 { 4 * n as usize } else { f.3.len() }).filter(|&l| l > 4).sum();
+        let mut tile_at = 8 + table_len + out_of_line;
+        let offsets: Vec<u32> = tiles
+            .iter()
+            .map(|t| {
+                let at = tile_at as u32;
+                tile_at += t.len();
+                at
+            })
+            .collect();
+        fields.iter_mut().find(|f| f.0 == 324).unwrap().3 = le32(&offsets);
+
+        let mut dng = b"II*\0".to_vec();
+        dng.extend(8u32.to_le_bytes());
+        dng.extend((fields.len() as u16).to_le_bytes());
+        let mut data_at = 8 + table_len;
+        let mut data: Vec<u8> = Vec::new();
+        for (tag, ty, count, bytes) in &fields {
+            dng.extend(tag.to_le_bytes());
+            dng.extend(ty.to_le_bytes());
+            dng.extend(count.to_le_bytes());
+            if bytes.len() <= 4 {
+                let mut inline = bytes.clone();
+                inline.resize(4, 0);
+                dng.extend(inline);
+            } else {
+                dng.extend((data_at as u32).to_le_bytes());
+                data.extend(bytes);
+                data_at += bytes.len();
+            }
+        }
+        dng.extend(0u32.to_le_bytes());
+        dng.extend(data);
+        dng.resize(offsets[0] as usize, 0);
+        tiles.iter().for_each(|t| dng.extend(t));
+
+        assert!(codecs::dng::is_jxl_linear_dng(&dng));
+        let out = codecs::decode(&dng).unwrap();
+        assert_eq!(out.info.format, FormatId::Raw);
+        assert_eq!((out.info.width, out.info.height), (h, w), "rotated upright");
+        let img = out.image.to_rgb16();
+        let srgb = |v: f64| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        // Rotated clockwise: source (x, y) lands at (h - 1 - y, x).
+        for x in [20u32, 40, 60, 79] {
+            let p = img.get_pixel(h - 1 - 30, x).0;
+            let expected = srgb(f64::from(x) / f64::from(w - 1)) * 65535.0;
+            for c in p {
+                assert!((f64::from(c) - expected).abs() < 400.0, "x={x}: {p:?} vs {expected:.0}");
+            }
+        }
+        let red = img.get_pixel(h - 1 - 4, 4).0;
+        assert!(red[0] > 2 * red[1] && red[0] > 2 * red[2], "red stays red: {red:?}");
+        let exif = out.meta.exif.as_deref().unwrap();
+        assert_eq!(crate::metadata::exif::ifd0_tag_bytes(exif, 0x010F).unwrap(), b"Maker\0");
+        assert_eq!(crate::metadata::exif::orientation(exif), Some(1));
+    }
+
     #[test]
     fn ultra_hdr_gain_maps_are_detected() {
         let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, 40];

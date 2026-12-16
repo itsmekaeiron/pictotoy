@@ -3,6 +3,7 @@
 //! source that the planner needs to warn about anything a target can't hold.
 
 pub mod anim;
+pub mod dng;
 pub mod generic;
 pub mod heif;
 pub mod icons;
@@ -141,6 +142,7 @@ pub fn decode_with(bytes: &[u8], opts: &DecodeOptions) -> Result<Decoded> {
         FormatId::Psd => psd::decode(bytes)?,
         FormatId::Svg => svg::decode(bytes)?,
         FormatId::Pdf => pdf::decode(bytes, opts.page)?,
+        FormatId::Raw if dng::is_jxl_linear_dng(bytes) => dng::decode(bytes)?,
         FormatId::Raw => raw::decode(bytes)?,
         FormatId::Jxr => os_heic::decode_jxr(bytes)?,
         _ => generic::decode(bytes, format)?,
