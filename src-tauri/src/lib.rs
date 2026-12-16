@@ -8,6 +8,7 @@ pub mod pipeline;
 pub mod preview;
 pub mod registry;
 pub mod resize;
+pub mod upscale;
 pub mod viewer;
 
 #[cfg(test)]
@@ -22,6 +23,14 @@ pub fn run() {
         .manage(commands::Batches::default())
         .manage(std::sync::Arc::new(viewer::Views::default()))
         .manage(jobs::Scheduler::for_this_machine())
+        .setup(|_| {
+            // Probe the GPU for the AI upscaler now, off the UI thread, so the first plan that
+            // needs the answer doesn't wait for it.
+            std::thread::spawn(|| {
+                upscale::status();
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::list_formats,
             commands::expand_paths,
@@ -35,6 +44,7 @@ pub fn run() {
             commands::open_view,
             commands::open_result_view,
             commands::view_tile,
+            commands::upscaler_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

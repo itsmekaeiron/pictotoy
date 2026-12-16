@@ -96,6 +96,17 @@ export type Warning = {
   suggestion: FormatId | null;
 };
 
+export type UpscaleModel = "photo" | "illustration" | "lanczos";
+
+export type UpscaleSettings = {
+  factor: 2 | 3 | 4;
+  model: UpscaleModel;
+  /** 0–100: how much of what the AI model removed (noise, grain) stays removed. */
+  denoise: number;
+};
+
+export type UpscalerStatus = { installed: boolean; available: boolean; gpus: string[]; reason: string | null };
+
 export type ConvertSettings = {
   format: FormatId;
   lossless: boolean;
@@ -104,6 +115,7 @@ export type ConvertSettings = {
   stripGps: boolean;
   background: [number, number, number];
   verify: boolean;
+  upscale: UpscaleSettings | null;
 };
 
 export type Conflict = "rename" | "overwrite" | "skip";
@@ -146,7 +158,7 @@ export type ConvertReport = {
 
 export type UiError = { code: string; message: string; detail: string };
 
-export type Stage = "reading" | "decoding" | "encoding" | "verifying" | "writing";
+export type Stage = "reading" | "decoding" | "upscaling" | "encoding" | "verifying" | "writing";
 
 export type ItemState =
   | { state: "running"; stage: Stage; progress: number }
@@ -184,6 +196,8 @@ export const inDesktopApp = isTauri();
 
 export const ipc = {
   listFormats: () => invoke<FormatEntry[]>("list_formats"),
+  /** Waits for the start-up GPU probe (a second or two on first launch). */
+  upscalerStatus: () => invoke<UpscalerStatus>("upscaler_status"),
   expandPaths: (paths: string[]) => invoke<string[]>("expand_paths", { paths }),
   inspect: (path: string) => invoke<Inspection>("inspect", { path }),
   plan: (paths: string[], settings: ConvertSettings) =>

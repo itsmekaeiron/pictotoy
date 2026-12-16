@@ -130,6 +130,7 @@ fn settings(format: FormatId, lossless: bool) -> ConvertSettings {
         strip_gps: false,
         background: [255, 255, 255],
         verify: true,
+        upscale: None,
     }
 }
 
@@ -1135,6 +1136,47 @@ mod formats {
         let exif = out.meta.exif.as_deref().unwrap();
         assert_eq!(crate::metadata::exif::ifd0_tag_bytes(exif, 0x010F).unwrap(), b"Maker\0");
         assert_eq!(crate::metadata::exif::orientation(exif), Some(1));
+    }
+
+    /// Upscaling inside a whole conversion: output named and sized for the result, verified
+    /// against the upscaled pixels, and the planner says what will happen (or why it can't).
+    #[test]
+    fn conversions_upscale_and_verify_the_result() {
+        use crate::upscale::{Model, UpscaleSettings};
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("small.png");
+        photo().save(&src).unwrap();
+        let (w, h) = (photo().width(), photo().height());
+        let mut s = settings(FormatId::Png, true);
+        s.upscale = Some(UpscaleSettings { factor: 2, model: Model::Lanczos, denoise: 100 });
+        let o = pipeline::OutputSettings {
+            dir: None,
+            template: "{name}-{w}x{h}".into(),
+            conflict: pipeline::Conflict::Rename,
+        };
+        let report = pipeline::convert(&src, &s, &o).unwrap();
+        let out = report.output.unwrap();
+        assert_eq!(out.file_name().unwrap().to_string_lossy(), format!("small-{}x{}.png", w * 2, h * 2));
+        let v = report.verify.unwrap();
+        assert_eq!((v.width, v.height), (w * 2, h * 2));
+        assert!(v.pixels_identical, "lossless PNG of the upscaled pixels");
+        assert!(report.warnings.iter().any(|w| w.kind == "upscaled"));
+
+        // Float sources can't go through the 8-bit AI model; animations kept as animations
+        // aren't upscaled. Lanczos takes floats.
+        let hdr = decoded(DynamicImage::ImageRgb32F(image::ImageBuffer::from_pixel(4, 4, image::Rgb([2.0f32; 3]))));
+        let mut info = pipeline::inspect_decoded(&hdr, b"");
+        let ai = UpscaleSettings { factor: 4, model: Model::Photo, denoise: 50 };
+        s.format = FormatId::Exr;
+        s.upscale = Some(ai);
+        let kinds: Vec<_> = pipeline::plan(&info, &s).iter().map(|w| w.kind).collect();
+        assert!(kinds.contains(&"upscaleFloat") || kinds.contains(&"upscalerUnavailable"), "{kinds:?}");
+        s.upscale = Some(UpscaleSettings { model: Model::Lanczos, ..ai });
+        assert!(pipeline::plan(&info, &s).iter().all(|w| w.severity != Severity::Block));
+        info.info.animated = true;
+        s.format = FormatId::Gif;
+        assert!(pipeline::plan(&info, &s).iter().any(|w| w.kind == "upscaleAnimation"));
     }
 
     #[test]

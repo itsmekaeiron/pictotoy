@@ -308,7 +308,8 @@ impl Batch {
     }
 
     fn run(&self, index: usize, path: &std::path::Path, job: &Job) {
-        let checkpoint = |stage: Stage| -> error::Result<()> {
+        let upscaling = job.settings.upscale.is_some();
+        let checkpoint = |stage: Stage, fraction: f32| -> error::Result<()> {
             if self.is_paused() && !self.is_cancelled(index) {
                 self.event(job, index, ItemState::Paused);
                 let sched = &self.scheduler;
@@ -320,7 +321,7 @@ impl Batch {
             if self.is_cancelled(index) {
                 return Err(Error::Cancelled);
             }
-            self.event(job, index, ItemState::Running { stage, progress: stage.progress() });
+            self.event(job, index, ItemState::Running { stage, progress: stage.progress_at(fraction, upscaling) });
             Ok(())
         };
         let cx = pipeline::Context { checkpoint: &checkpoint, claimed: &self.claimed };

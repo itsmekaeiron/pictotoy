@@ -127,7 +127,8 @@ pub async fn preview(path: PathBuf, max_edge: u32) -> Result<Response> {
 /// Rough peak memory for converting one image, as a multiple of its decoded size. Measured on a
 /// 24 MP RGB8 PNG (debug build, verify on): PNG/TIFF/JPEG ≈ 7×, WebP ≈ 10×, AVIF (aom) ≈ 13×.
 /// Rounded up so the scheduler errs toward fewer parallel jobs, never toward swapping.
-fn weight(inspection: Option<&Inspection>, format: FormatId) -> u64 {
+fn weight(inspection: Option<&Inspection>, s: &ConvertSettings) -> u64 {
+    let format = s.format;
     let Some(i) = inspection else { return 512 << 20 };
     let info = &i.info;
     let bytes_per_sample = if info.float {
@@ -145,7 +146,9 @@ fn weight(inspection: Option<&Inspection>, format: FormatId) -> u64 {
     };
     // Animations hold every composited RGBA frame, plus a prepared copy for the encoder.
     let frames = if info.animated { info.frames as u64 * info.width as u64 * info.height as u64 * 4 * 2 } else { 0 };
-    decoded * factor + frames + i.file_size
+    // Upscaling: the result is factor² larger, and the encoder works on that.
+    let scale = s.upscale.as_ref().map_or(1, |u| u64::from(u.factor()).pow(2));
+    decoded * factor * scale + frames + i.file_size
 }
 
 /// Queue `paths` for conversion and return at once. Progress arrives as `batch://item` events and
@@ -162,7 +165,7 @@ pub fn start_batch(
 ) -> BatchId {
     let items = {
         let cache = cache.0.lock().unwrap_or_else(|e| e.into_inner());
-        paths.into_iter().map(|path| JobItem { weight: weight(cache.get(&path), settings.format), path }).collect()
+        paths.into_iter().map(|path| JobItem { weight: weight(cache.get(&path), &settings), path }).collect()
     };
     let registry = batches.inner().clone();
     // The batch registers itself before its first event can arrive, under the same lock.
@@ -232,4 +235,12 @@ pub async fn open_result_view(
 #[tauri::command]
 pub fn view_tile(id: u64, level: u32, x: u32, y: u32, views: State<'_, Arc<Views>>) -> Result<Response> {
     Ok(Response::new(views.tile(id, level, x, y)?))
+}
+
+/// Whether AI upscaling can run here, and on which GPU. Waits for the start-up probe.
+#[tauri::command]
+pub async fn upscaler_status() -> Result<crate::upscale::UpscalerStatus> {
+    tauri::async_runtime::spawn_blocking(|| crate::upscale::status().clone())
+        .await
+        .map_err(|e| Error::Internal(e.to_string()))
 }

@@ -38,6 +38,8 @@ import {
   type Inspection,
   type ResultStats,
   type Stage,
+  type UpscaleModel,
+  type UpscaleSettings,
   type ViewInfo,
   type Warning,
 } from "./ipc";
@@ -190,6 +192,7 @@ function ProgressBar({ value, label, muted }: { value: number; label: string; mu
 const STAGE_LABEL: Record<Stage, string> = {
   reading: "Reading",
   decoding: "Decoding",
+  upscaling: "Upscaling",
   encoding: "Encoding",
   verifying: "Verifying",
   writing: "Saving",
@@ -419,7 +422,10 @@ function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: 
   if (!s) return `${formatName} ${mode}`;
   const fidelity = s.identical ? "identical pixels" : s.psnr !== null ? `${s.psnr.toFixed(1)} dB` : "";
   const size = s.bytes !== null ? `about ${formatBytes(s.bytes)}` : null;
-  return [`${formatName} ${mode}`, size, fidelity].filter(Boolean).join(" · ");
+  // Upscaled pixels differ from the source by design; fidelity compares against the upscaled image.
+  const upscaled = settings.upscale ? `Upscaled ${settings.upscale.factor}×` : null;
+  const vs = upscaled && fidelity ? `${fidelity} vs. upscaled` : fidelity;
+  return [upscaled, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
 }
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
@@ -878,6 +884,8 @@ function Inspector() {
           )}
         </section>
 
+        <UpscaleSection />
+
         {selected?.inspection && (
           <section className="setting-section">
             <p className="field-label">Selected image</p>
@@ -1132,6 +1140,103 @@ function RunFooter({ formatName }: { formatName: string }) {
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+const UPSCALE_DEFAULT: UpscaleSettings = { factor: 2, model: "photo", denoise: 100 };
+
+function UpscaleSection() {
+  const upscale = useWorkspaceStore((s) => s.settings.upscale);
+  const upscaler = useWorkspaceStore((s) => s.upscaler);
+  const updateSettings = useWorkspaceStore((s) => s.updateSettings);
+  // Turning upscaling off and on again restores the previous choices.
+  const last = useRef<UpscaleSettings>(UPSCALE_DEFAULT);
+  const ai = upscaler?.available ?? false;
+
+  const toggle = (on: boolean) => {
+    if (!on) {
+      if (upscale) last.current = upscale;
+      updateSettings({ upscale: null });
+      return;
+    }
+    const next = { ...last.current };
+    if (next.model !== "lanczos" && !ai) next.model = "lanczos";
+    updateSettings({ upscale: next });
+  };
+  const change = (patch: Partial<UpscaleSettings>) => upscale && updateSettings({ upscale: { ...upscale, ...patch } });
+  const status = !upscaler
+    ? "Checking for a compatible GPU…"
+    : ai
+      ? `AI runs on ${upscaler.gpus[0] ?? "the GPU"}.`
+      : (upscaler.reason ?? "AI upscaling is unavailable.");
+
+  return (
+    <section className="setting-section" aria-label="Upscale">
+      <p className="field-label">Upscale</p>
+      <Toggle checked={upscale !== null} onChange={toggle} label="Upscale before saving" />
+      {upscale && (
+        <>
+          <div className="segmented" role="radiogroup" aria-label="Upscale factor">
+            {([2, 3, 4] as const).map((factor) => (
+              <button
+                key={factor}
+                type="button"
+                role="radio"
+                aria-checked={upscale.factor === factor}
+                className={upscale.factor === factor ? "is-active" : ""}
+                onClick={() => change({ factor })}
+              >
+                {factor}×
+              </button>
+            ))}
+          </div>
+          <label className="field-label field-label-spaced" htmlFor="upscale-model">
+            Method
+          </label>
+          <div className="select-wrap">
+            <select
+              id="upscale-model"
+              value={upscale.model}
+              onChange={(e) => change({ model: e.target.value as UpscaleModel })}
+            >
+              <option value="photo" disabled={!ai}>
+                AI · Photo (Real-ESRGAN)
+              </option>
+              <option value="illustration" disabled={!ai}>
+                AI · Illustration (Real-ESRGAN anime)
+              </option>
+              <option value="lanczos">Lanczos3 (no AI)</option>
+            </select>
+            <ChevronDown size={15} aria-hidden="true" />
+          </div>
+          {upscale.model !== "lanczos" && (
+            <div className="quality-control">
+              <div className="setting-row">
+                <label className="field-label" htmlFor="denoise-range">
+                  Denoise
+                </label>
+                <span className="numeric-value">{upscale.denoise}%</span>
+              </div>
+              <input
+                id="denoise-range"
+                className="range-input"
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                value={upscale.denoise}
+                onChange={(e) => change({ denoise: Number(e.target.value) })}
+              />
+              <div className="range-labels">
+                <span>Keep grain</span>
+                <span>Remove noise</span>
+              </div>
+            </div>
+          )}
+          <p className="field-hint">{status}</p>
+        </>
+      )}
+    </section>
   );
 }
 

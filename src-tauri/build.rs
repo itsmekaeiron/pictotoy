@@ -9,6 +9,7 @@ use std::{
 fn main() {
     println!("cargo:rerun-if-env-changed=VCPKG_ROOT");
     println!("cargo:rerun-if-env-changed=PDFIUM_DIR");
+    println!("cargo:rerun-if-env-changed=UPSCALER_DIR");
     let vcpkg = env::var("VCPKG_ROOT").ok().map(|root| PathBuf::from(root).join("installed").join(triplet()));
     let features = |name: &str| env::var(format!("CARGO_FEATURE_{}", name.to_uppercase())).is_ok();
 
@@ -58,7 +59,60 @@ fn main() {
         }
     }
 
+    // The Real-ESRGAN sidecar and its two models go to upscaler/ beside the executable. Without
+    // them AI upscaling is unavailable (Lanczos3 still works).
+    match env::var("UPSCALER_DIR") {
+        Ok(dir) => copy_upscaler(&PathBuf::from(dir)),
+        Err(_) => println!("cargo:warning=UPSCALER_DIR is not set; AI upscaling will be unavailable (see README)"),
+    }
+
     tauri_build::build()
+}
+
+fn profile_dir() -> Option<PathBuf> {
+    // OUT_DIR is target/<profile>/build/<pkg>-<hash>/out (or .../build/<pkg>/<hash>/out in
+    // newer cargo layouts); the profile directory is the parent of `build`.
+    let out_dir = PathBuf::from(env::var("OUT_DIR").ok()?);
+    out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(|build| build.parent())
+        .map(Path::to_path_buf)
+}
+
+/// Copy unless the destination already has the same size (the models are ~40 MB).
+fn copy_if_changed(src: &Path, dst: &Path) {
+    println!("cargo:rerun-if-changed={}", src.display());
+    let same = |a: &Path, b: &Path| matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.len() == y.len());
+    if same(src, dst) {
+        return;
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(error) = std::fs::copy(src, dst) {
+        println!("cargo:warning=could not copy {}: {error}", src.display());
+    }
+}
+
+fn copy_upscaler(from: &Path) {
+    let Some(profile) = profile_dir() else {
+        println!("cargo:warning=could not locate the target profile directory from OUT_DIR");
+        return;
+    };
+    let to = profile.join("upscaler");
+    let exe = if cfg!(windows) { "realesrgan-ncnn-vulkan.exe" } else { "realesrgan-ncnn-vulkan" };
+    let mut files = vec![exe.to_string()];
+    if cfg!(windows) {
+        files.push("vcomp140.dll".into()); // the OpenMP runtime it links (release build only)
+    }
+    for model in ["realesrgan-x4plus", "realesrgan-x4plus-anime"] {
+        files.push(format!("models/{model}.param"));
+        files.push(format!("models/{model}.bin"));
+    }
+    for file in files {
+        copy_if_changed(&from.join(&file), &to.join(&file));
+    }
 }
 
 fn triplet() -> &'static str {
@@ -89,14 +143,7 @@ fn shim(name: &str, vcpkg: Option<&Path>, libs: &[&str]) {
 /// directory, where `cargo run`, `cargo test` and `tauri dev` run from.
 #[cfg(windows)]
 fn copy_dlls(from: &Path, names: &[&str]) {
-    // OUT_DIR is target/<profile>/build/<pkg>-<hash>/out (or .../build/<pkg>/<hash>/out in
-    // newer cargo layouts); the profile directory is the parent of `build`.
-    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let Some(profile_dir) = out_dir
-        .ancestors()
-        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
-        .and_then(|build| build.parent())
-    else {
+    let Some(profile_dir) = profile_dir() else {
         println!("cargo:warning=could not locate the target profile directory from OUT_DIR");
         return;
     };

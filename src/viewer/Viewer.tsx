@@ -217,12 +217,17 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
     const coarse: TileRef[] = [];
     const fine: TileRef[] = [];
 
+    // Both sides share the source's coordinates: a result of another size (upscaled) is drawn
+    // scaled to cover the same area.
+    const base = before ?? after;
+    const kOf = (v: ViewInfo) => (base && v.width > 0 ? base.width / v.width : 1);
+
     const drawLevel = (v: ViewInfo, level: number, left: number, right: number, smooth: boolean, missing: TileRef[]) => {
       const f = 2 ** level;
       const T = v.tile;
       const cols = Math.ceil(Math.ceil(v.width / f) / T);
       const rows = Math.ceil(Math.ceil(v.height / f) / T);
-      const unit = S * f; // CSS px per level pixel
+      const unit = S * kOf(v) * f; // CSS px per level pixel
       const tx0 = Math.max(0, Math.floor((left - X) / unit / T));
       const tx1 = Math.min(cols - 1, Math.floor((right - X) / unit / T));
       const ty0 = Math.max(0, Math.floor(-Y / unit / T));
@@ -253,7 +258,7 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
       ctx.beginPath();
       ctx.rect(Math.round(left * ratio), 0, Math.round((right - left) * ratio), Math.ceil(H * ratio));
       ctx.clip();
-      const device = S * ratio;
+      const device = S * kOf(v) * ratio;
       const level = clamp(Math.floor(Math.log2(1 / device)), 0, v.levels - 1);
       // The coarsest level (one or two tiles) stands in while sharper tiles load.
       if (level !== v.levels - 1) drawLevel(v, v.levels - 1, left, right, true, coarse);
@@ -270,7 +275,7 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
     const cy = H / 2;
     const distance = (t: TileRef) => {
       const v = t.view === before?.id ? before : after;
-      const span = (v?.tile ?? 256) * 2 ** t.level * S;
+      const span = (v?.tile ?? 256) * 2 ** t.level * S * (v ? kOf(v) : 1);
       return Math.hypot(X + (t.x + 0.5) * span - cx, Y + (t.y + 0.5) * span - cy);
     };
     fine.sort((a, b) => distance(a) - distance(b));

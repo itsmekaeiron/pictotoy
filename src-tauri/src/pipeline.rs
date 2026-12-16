@@ -1,9 +1,9 @@
-//! decode → plan → prepare → encode → write → verify.
+//! decode → plan → upscale → prepare → encode → write → verify.
 //!
-//! The pixel buffer stays at the source's precision end to end. Nothing here resamples, so
-//! there is no linear-light working copy yet: values are only touched when the target
-//! genuinely can't hold them (alpha in JPEG, 16-bit in an 8-bit format), and the planner
-//! announces every such loss before the conversion runs.
+//! The pixel buffer stays at the source's precision end to end. Values are only touched when
+//! the target genuinely can't hold them (alpha in JPEG, 16-bit in an 8-bit format) or when the
+//! user asks for upscaling, and the planner announces every such change before the conversion
+//! runs.
 
 use std::{
     collections::HashSet,
@@ -22,6 +22,7 @@ use crate::{
     error::{Error, Result},
     metadata::{self, Metadata, MetadataSummary},
     registry::{self, FormatId},
+    upscale::{self, UpscaleSettings},
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -37,6 +38,9 @@ pub struct ConvertSettings {
     /// Background for formats without alpha (JPEG), sRGB 8-bit.
     pub background: [u8; 3],
     pub verify: bool,
+    /// Upscale before saving. `None` keeps the source's size.
+    #[serde(default)]
+    pub upscale: Option<UpscaleSettings>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -101,6 +105,86 @@ pub fn inspect_decoded(decoded: &Decoded, bytes: &[u8]) -> Inspection {
             && decoded.meta.exif.is_none()
             && codecs::generic::tiff_has_exif_ifd(bytes),
     }
+}
+
+/// Upscaling: whether it can run, and what it will do.
+fn plan_upscale(info: &SourceInfo, u: &UpscaleSettings, target: &registry::FormatSpec) -> Vec<Warning> {
+    let mut w = Vec::new();
+    let f = u.factor();
+    let (ow, oh) = (u64::from(info.width) * u64::from(f), u64::from(info.height) * u64::from(f));
+    if info.animated && target.animation {
+        w.push(warn(
+            "upscaleAnimation",
+            Severity::Warn,
+            "Animations aren't upscaled: the frames keep their size.",
+            None,
+        ));
+        return w;
+    }
+    if u.model.is_ai() {
+        let status = upscale::status();
+        if !status.available {
+            w.push(warn(
+                "upscalerUnavailable",
+                Severity::Block,
+                format!(
+                    "{} Choose Lanczos3 to upscale without AI.",
+                    status.reason.as_deref().unwrap_or("AI upscaling is unavailable.")
+                ),
+                None,
+            ));
+            return w;
+        }
+        if info.float {
+            w.push(warn(
+                "upscaleFloat",
+                Severity::Block,
+                "AI upscaling works on standard-range pixels and would clip this float image. Choose Lanczos3, which keeps every value.",
+                None,
+            ));
+            return w;
+        }
+    }
+    if ow * oh > codecs::MAX_PIXELS {
+        w.push(warn(
+            "upscaleTooLarge",
+            Severity::Block,
+            format!("Upscaled {f}×, the image would be {ow} × {oh}, which is more than Pictotoy can process. Choose a smaller factor."),
+            None,
+        ));
+        return w;
+    }
+    let how = match u.model {
+        upscale::Model::Lanczos => "Lanczos3 in linear light (no AI)".to_string(),
+        m => {
+            let gpu = upscale::status().gpus.first().map(|g| format!(" on {g}")).unwrap_or_default();
+            format!("{}{gpu}", m.label())
+        }
+    };
+    w.push(warn("upscaled", Severity::Info, format!("Upscaled {f}× to {ow} × {oh} with {how}."), None));
+    if ow * oh > 150_000_000 {
+        let bytes = ow
+            * oh
+            * u64::from(info.channels.max(3))
+            * if info.float {
+                4
+            } else if info.bit_depth > 8 {
+                2
+            } else {
+                1
+            };
+        w.push(warn(
+            "upscaleLarge",
+            Severity::Warn,
+            format!(
+                "The result is {:.0} megapixels and needs about {:.1} GB of memory while saving.",
+                (ow * oh) as f64 / 1e6,
+                bytes as f64 * 3.0 / 1e9
+            ),
+            None,
+        ));
+    }
+    w
 }
 
 /// Everything the target can't hold, announced before converting.
@@ -230,6 +314,10 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
             "This is a CMYK image. It's converted to RGB for saving, so printed-ink colors may shift.",
             None,
         ));
+    }
+
+    if let Some(u) = &s.upscale {
+        w.extend(plan_upscale(info, u, target));
     }
 
     let m = &src.metadata;
@@ -871,42 +959,63 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
 pub enum Stage {
     Reading,
     Decoding,
+    Upscaling,
     Encoding,
     Verifying,
     Writing,
 }
 
 impl Stage {
-    /// Rough share of the work done when this stage starts. Encoding dominates.
-    pub fn progress(self) -> f32 {
-        match self {
-            Stage::Reading => 0.02,
-            Stage::Decoding => 0.1,
-            Stage::Encoding => 0.3,
-            Stage::Verifying => 0.8,
-            Stage::Writing => 0.92,
+    /// Rough share of the work done when this stage starts. Encoding dominates, unless the
+    /// conversion upscales: then upscaling does.
+    pub fn progress(self, upscaling: bool) -> f32 {
+        match (self, upscaling) {
+            (Stage::Reading, _) => 0.02,
+            (Stage::Decoding, _) => 0.1,
+            (Stage::Upscaling, _) => 0.15,
+            (Stage::Encoding, false) => 0.3,
+            (Stage::Encoding, true) => 0.75,
+            (Stage::Verifying, false) => 0.8,
+            (Stage::Verifying, true) => 0.9,
+            (Stage::Writing, false) => 0.92,
+            (Stage::Writing, true) => 0.96,
         }
+    }
+
+    /// Overall progress at `fraction` of the way through this stage.
+    pub fn progress_at(self, fraction: f32, upscaling: bool) -> f32 {
+        let next = match self {
+            Stage::Reading => Stage::Decoding,
+            Stage::Decoding => Stage::Upscaling,
+            Stage::Upscaling => Stage::Encoding,
+            Stage::Encoding => Stage::Verifying,
+            Stage::Verifying => Stage::Writing,
+            Stage::Writing => return 0.92 + 0.08 * fraction.clamp(0.0, 1.0),
+        };
+        let (a, b) = (self.progress(upscaling), next.progress(upscaling));
+        a + (b - a).max(0.0) * fraction.clamp(0.0, 1.0)
     }
 }
 
-/// What a batch lends one conversion: a checkpoint called before each stage (it reports progress,
-/// waits while paused and returns `Error::Cancelled` to stop), and the batch's claimed outputs.
+/// What a batch lends one conversion: a checkpoint called before each stage, and again during
+/// long ones with how far they've got (0–1). It reports progress, waits while paused and returns
+/// `Error::Cancelled` to stop. Also the batch's claimed outputs.
 pub struct Context<'a> {
-    pub checkpoint: &'a (dyn Fn(Stage) -> Result<()> + Sync),
+    pub checkpoint: &'a (dyn Fn(Stage, f32) -> Result<()> + Sync),
     pub claimed: &'a Mutex<HashSet<PathBuf>>,
 }
 
 pub fn convert(source: &Path, s: &ConvertSettings, o: &OutputSettings) -> Result<ConvertReport> {
     let claimed = Mutex::default();
-    convert_in(source, s, o, &Context { checkpoint: &|_| Ok(()), claimed: &claimed })
+    convert_in(source, s, o, &Context { checkpoint: &|_, _| Ok(()), claimed: &claimed })
 }
 
 pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &Context) -> Result<ConvertReport> {
     let started = Instant::now();
-    (cx.checkpoint)(Stage::Reading)?;
+    (cx.checkpoint)(Stage::Reading, 0.0)?;
     let (file, _) = codecs::split_page(source);
     let bytes = read(&file)?;
-    (cx.checkpoint)(Stage::Decoding)?;
+    (cx.checkpoint)(Stage::Decoding, 0.0)?;
     let (_, page) = codecs::split_page(source);
     let opts = codecs::DecodeOptions { hint: registry::from_extension(&file), page: page.map_or(0, |p| p - 1) };
     let decoded = codecs::decode_with(&bytes, &opts)?;
@@ -916,7 +1025,14 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
         return Err(Error::encode(s.format, &block.message));
     }
 
-    let Some(target) = output_path(source, &decoded.info, s, o, cx.claimed)? else {
+    // Name the output for the size it will have, before spending time on upscaling.
+    let keeps_animation = registry::spec(s.format).animation;
+    let mut sized = decoded.info.clone();
+    if let Some(u) = s.upscale.as_ref().filter(|_| !(keeps_animation && decoded.info.animated)) {
+        sized.width *= u.factor();
+        sized.height *= u.factor();
+    }
+    let Some(target) = output_path(source, &sized, s, o, cx.claimed)? else {
         return Ok(ConvertReport {
             source: source.to_path_buf(),
             output: None,
@@ -928,15 +1044,22 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
         });
     };
     let finish = || -> Result<(Vec<u8>, Option<VerifyReport>)> {
-        (cx.checkpoint)(Stage::Encoding)?;
+        let decoded = if s.upscale.is_some() {
+            (cx.checkpoint)(Stage::Upscaling, 0.0)?;
+            let progress = |f: f32| (cx.checkpoint)(Stage::Upscaling, f);
+            upscale::apply(decoded, s.upscale.as_ref(), keeps_animation, &progress)?
+        } else {
+            decoded
+        };
+        (cx.checkpoint)(Stage::Encoding, 0.0)?;
         let encoded = encode(&decoded, s)?;
         let verify = if s.verify {
-            (cx.checkpoint)(Stage::Verifying)?;
+            (cx.checkpoint)(Stage::Verifying, 0.0)?;
             Some(verify(&encoded, &decoded, s.format)?)
         } else {
             None
         };
-        (cx.checkpoint)(Stage::Writing)?;
+        (cx.checkpoint)(Stage::Writing, 0.0)?;
         write_atomic(&target, &encoded.bytes)?;
         Ok((encoded.bytes, verify))
     };

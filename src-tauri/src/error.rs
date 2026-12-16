@@ -31,6 +31,9 @@ pub enum Error {
     WouldOverwriteSource(PathBuf),
     #[error("color management failed: {0}")]
     Color(String),
+    /// Upscaling failed or can't run; the text is written for the user.
+    #[error("upscaling: {0}")]
+    Upscale(String),
     #[error("cancelled")]
     Cancelled,
     #[error("the view is no longer in memory")]
@@ -63,6 +66,7 @@ impl Error {
             Self::Exists(_) => "exists",
             Self::WouldOverwriteSource(_) => "overwriteSource",
             Self::Color(_) => "color",
+            Self::Upscale(_) => "upscale",
             Self::Cancelled => "cancelled",
             Self::ViewExpired => "viewExpired",
             Self::Internal(_) => "internal",
@@ -94,6 +98,16 @@ impl Error {
             Self::Exists(_) => "A file with that name already exists.".into(),
             Self::WouldOverwriteSource(_) => "The output would replace the original file, so it was skipped.".into(),
             Self::Color(_) => "The image's color profile couldn't be processed.".into(),
+            Self::Upscale(why) => {
+                let mut s = why.clone();
+                if let Some(first) = s.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                if !s.ends_with('.') {
+                    s.push('.');
+                }
+                s
+            }
             Self::Cancelled => "Cancelled.".into(),
             Self::ViewExpired => "The preview needs to be reloaded.".into(),
             Self::Internal(_) => "Something went wrong inside Pictotoy.".into(),

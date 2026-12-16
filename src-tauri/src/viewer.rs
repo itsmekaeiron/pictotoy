@@ -187,10 +187,29 @@ impl Views {
             return Ok(ResultView { view, stats });
         }
         let (_, decoded) = codecs::open(path)?;
+        let decoded = upscaled(path, decoded, settings)?;
         let (view, stats) = result(&decoded, settings, space)?;
         let view = self.insert(key, view, is_hdr(&decoded), Some(stats.clone()));
         Ok(ResultView { view, stats })
     }
+}
+
+/// The source as the conversion will see it: upscaled when the settings say so. The last
+/// upscale is kept, so changing only the format or quality doesn't upscale again.
+fn upscaled(path: &Path, decoded: Decoded, s: &ConvertSettings) -> Result<Decoded> {
+    type Last = Option<(String, Arc<Decoded>)>;
+    static LAST: Mutex<Last> = Mutex::new(None);
+    let Some(u) = &s.upscale else { return Ok(decoded) };
+    let keeps_animation = registry::spec(s.format).animation;
+    let key = format!("{}|{:?}|{u:?}|{keeps_animation}", path.display(), modified(path));
+    if let Some((k, d)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *k == key {
+            return Ok(Decoded::clone(d));
+        }
+    }
+    let up = crate::upscale::apply(decoded, Some(u), keeps_animation, &|_| Ok(()))?;
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::new(up.clone())));
+    Ok(up)
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -425,6 +444,7 @@ mod tests {
             strip_gps: true,
             background: [255, 255, 255],
             verify: false,
+            upscale: None,
         };
         let lossy = views.open_result(&path, &s, DisplaySpace::Srgb).unwrap();
         assert!(lossy.stats.encoded && lossy.stats.bytes.unwrap() > 0 && lossy.stats.psnr.unwrap() > 35.0);

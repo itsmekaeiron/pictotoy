@@ -27,6 +27,11 @@ and rubber-band edges.
 ICO/CUR/ICNS, GIF/APNG/animated WebP, BMP, QOI, TGA, DDS, PNM, Radiance HDR and JPEG XR. See
 [Formats](#formats).
 
+**Phase 6 — upscaling (done).** 2×, 3× or 4× with Real-ESRGAN on any Vulkan GPU (photo and
+illustration models), with a denoise strength, or with Lanczos3 when no GPU is available. Large
+images are processed in overlapping tiles with seamless blending. See
+[How upscaling works](#how-upscaling-works).
+
 ## Formats
 
 | Format | Read | Write | Notes |
@@ -69,6 +74,40 @@ each compressed with JPEG XL. LibRaw reads these only when built with Adobe's DN
 Against the JPEG preview Apple embeds, our render matches tone and brightness (about 26–28 dB
 PSNR). It is slightly warmer: Apple neutralizes mixed lighting further than the file's as-shot
 white balance does.
+
+## How upscaling works
+
+[upscale.rs](src-tauri/src/upscale.rs) runs **Real-ESRGAN ncnn-vulkan** as a sidecar process.
+It runs on any GPU with Vulkan (NVIDIA, AMD, Intel, Apple through MoltenVK).
+
+| Method | Model | Use for |
+| --- | --- | --- |
+| AI · Photo | realesrgan-x4plus | photographs |
+| AI · Illustration | realesrgan-x4plus-anime | drawings, illustrations, anime |
+| Lanczos3 (no AI) | — | anything; works without a GPU, and keeps float/HDR values |
+
+- **GPU detection.** At start-up the app runs the sidecar once on a 16 px image, off the UI
+  thread. The inspector then shows the GPU it found, or why AI is off: not installed, no Vulkan
+  GPU, or the GPU failed. The sidecar has no CPU mode, so without a GPU the AI methods are
+  disabled and Lanczos3 remains.
+- **Tiles.** The image is cut into 256 px tiles, each with 16 px of overlap on its shared sides.
+  Each tile's result is cross-faded into its neighbors with weights that sum to exactly one, so
+  there are no seams. The output is assembled band by band, so memory stays at one band plus
+  the result. The sidecar processes the whole tile folder in one run, picking its internal tile
+  size from the GPU memory it finds. Only one AI job uses the GPU at a time, so tiles never
+  compete for video memory.
+- **2× and 3×.** The models are 4× only, so 2× and 3× run the model and then reduce with Lanczos3
+  in linear light.
+- **Precision and denoise.** The sidecar works in 8-bit RGB. For each tile, the model's output is
+  reduced back to the source size and compared with the source. The small part of that
+  difference (8-bit rounding, plus the tonal precision of 16-bit sources) is always restored.
+  The rest is what the model removed (noise, grain, compression artifacts), and the **Denoise**
+  slider sets how much of it stays removed. Output keeps the source's bit depth, alpha (resized
+  with Lanczos3), color profile and metadata.
+- **Pipeline.** Upscaling runs after decoding and before encoding, as its own progress stage
+  with per-tile progress, and cancelling stops the sidecar. Verify checks the file against the
+  upscaled pixels. The compare view shows the result over the source at the same on-screen size,
+  so zooming reveals the added detail.
 
 ## How the viewer works
 
@@ -209,11 +248,16 @@ C:\dev\vcpkg\vcpkg install "libheif[core,libde265,aom]:x64-windows" libjxl:x64-w
 setx VCPKG_ROOT C:\dev\vcpkg   # then open a new terminal
 # PDFium: extract pdfium-win-x64.tgz from github.com/bblanchon/pdfium-binaries
 setx PDFIUM_DIR C:\dev\pdfium   # the folder that holds bin\pdfium.dll
+# AI upscaler: from realesrgan-ncnn-vulkan-20220424-windows.zip (Real-ESRGAN v0.2.5.0 release),
+# put realesrgan-ncnn-vulkan.exe, vcomp140.dll and models\realesrgan-x4plus*.{param,bin} in:
+setx UPSCALER_DIR C:\dev\realesrgan
 ```
 
 `src-tauri/build.rs` compiles the small C shims in `src-tauri/native` against the vcpkg
 headers and copies the DLLs (libheif, libjxl, LibRaw and their dependencies, plus
-`pdfium.dll`) next to the built executable.
+`pdfium.dll`) next to the built executable. It also copies the upscaler into
+`upscaler/` there. Without `UPSCALER_DIR`, AI upscaling shows as not installed; Lanczos3 still
+works.
 
 ### macOS
 
@@ -231,7 +275,8 @@ sudo apt install libheif-dev libde265-dev libaom-dev libjxl-dev libraw-dev
 ```
 
 On macOS and Linux, set `VCPKG_ROOT` to a vcpkg tree with libjxl and libraw (the shims build
-against it) and `PDFIUM_DIR` to an extracted pdfium-binaries build.
+against it), `PDFIUM_DIR` to an extracted pdfium-binaries build, and `UPSCALER_DIR` to the
+contents of the Real-ESRGAN macOS or Ubuntu zip (the binary and the two x4plus models).
 
 ### Run
 
@@ -253,6 +298,11 @@ cd src-tauri && cargo test
   sibling's output, and a paused batch starts nothing until resumed. A cancelled batch writes
   nothing, and cancelling one file spares the rest. A damaged file fails on its own, and the
   memory budget runs oversized items one at a time.
+- Upscaling: cross-fade weights sum to one everywhere, Lanczos tiles meet without seams at
+  8/16-bit, gray+alpha and float (HDR values kept), and cancelling stops it. A whole conversion
+  upscales, names and verifies the result, and the planner blocks AI on float images. With the
+  sidecar installed and a GPU present, both models run for real: the result reduced back matches
+  the source above 30 dB, edges stay sharp, and 16-bit gradients keep more than 256 levels.
 - Formats: profile-less targets store sRGB exactly, icons hold every size, GIF stays close,
   animations keep every frame and its timing, EXR round-trips linear light, PSD composites,
   SVG and PDF render at 300 dpi, page paths round-trip and Ultra HDR gain maps are detected.
@@ -287,6 +337,11 @@ and camera metadata (CC0 samples from [raw.pixls.us](https://raw.pixls.us) work 
 - JPEG XL output is a still image; animated sources should go to WebP, PNG or GIF.
 - JPEG XR reads only on Windows. HEIC can't be written (see above).
 - Raws are developed with fixed settings (camera white balance, no exposure or noise controls).
+- AI upscaling needs a Vulkan GPU (the sidecar has no CPU mode); without one, only Lanczos3 is
+  offered. Float/HDR images can be upscaled with Lanczos3 only.
+- Animations aren't upscaled when the target keeps them animated.
+- The compare view holds the whole upscaled result in memory. For very large results (4× of a
+  24 MP photo is 384 MP), opening it takes time and memory.
 - JPEG XL DNGs: opcode lists (lens corrections) and ProfileHueSatMap/LookTable are not applied.
   Apple's ProRAW files use neither in the main image.
 
@@ -308,6 +363,7 @@ src-tauri/src/
   codecs/                decoders and encoders (generic, heif, os_heic, jpeg, png, webp, tiff,
                          jxl, raw, psd, svg, pdf, icons, anim, simple)
   resize.rs              Lanczos3 in linear light (icon sizes)
+  upscale.rs             Real-ESRGAN sidecar, GPU probe, tiling and seamless blending, Lanczos3 upscale
 src-tauri/native/        C shims for libjxl and LibRaw
   metadata/              EXIF/XMP parsing, orientation, GPS stripping, EXIF writer (raws)
   color.rs               lcms2: CICP→ICC, gray→RGB profiles, profile descriptions
@@ -332,3 +388,8 @@ src-tauri/native/        C shims for libjxl and LibRaw
   (BSD-3-Clause) with highway (Apache-2.0) and brotli (MIT), LibRaw (CDDL-1.0) with jasper
   (JasPer 2.0), libjpeg-turbo (IJG/BSD-3) and zlib, Little CMS (MIT), PDFium
   (BSD-3/Apache-2.0); all dynamically linked or loaded.
+- **Upscaler (separate process):** Real-ESRGAN ncnn-vulkan and the realesrgan-x4plus /
+  realesrgan-x4plus-anime models (BSD-3-Clause), built on ncnn (BSD-3-Clause). On Windows its
+  OpenMP runtime `vcomp140.dll` comes under the Microsoft Visual C++ redistributable terms. The
+  debug `vcomp140d.dll` in the same zip is not redistributable and is not used. Only models
+  that allow redistribution are shipped; no non-commercial models.

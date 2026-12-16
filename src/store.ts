@@ -4,6 +4,7 @@ import {
   toUiError,
   type ConvertReport,
   type ConvertSettings,
+  type UpscalerStatus,
   type FormatEntry,
   type FormatId,
   type Inspection,
@@ -54,6 +55,8 @@ type WorkspaceStore = {
   items: QueueItem[];
   selectedId: string | null;
   settings: ConvertSettings;
+  /** Whether AI upscaling can run (null until the GPU probe answers). */
+  upscaler: UpscalerStatus | null;
   output: OutputSettings;
   /** Batches still running in Rust. */
   batchIds: number[];
@@ -241,7 +244,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       stripGps: true,
       background: [255, 255, 255],
       verify: true,
+      upscale: null,
     },
+    upscaler: null,
     output: { dir: null, template: "{name}", conflict: "rename" },
     batchIds: [],
     paused: false,
@@ -249,6 +254,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
     init: () => {
       void ipc.listFormats().then((formats) => set({ formats }));
+      void ipc
+        .upscalerStatus()
+        .then((upscaler) => set({ upscaler }))
+        .catch(() => set({ upscaler: { installed: false, available: false, gpus: [], reason: "The AI upscaler couldn't be checked." } }));
       const subscriptions = [
         ipc.onBatchItem((event) => {
           pending.push(event);
