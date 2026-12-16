@@ -1,0 +1,595 @@
+//! decode → plan → prepare → encode → write → verify.
+//!
+//! The pixel buffer stays at the source's precision end to end. Nothing here resamples, so
+//! there is no linear-light working copy yet: values are only touched when the target
+//! genuinely can't hold them (alpha in JPEG, 16-bit in an 8-bit format), and the planner
+//! announces every such loss before the conversion runs.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+use image::{DynamicImage, GenericImageView};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    codecs::{self, Decoded, SourceInfo},
+    color,
+    error::{Error, Result},
+    metadata::{self, Metadata, MetadataSummary},
+    registry::{self, FormatId},
+};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConvertSettings {
+    pub format: FormatId,
+    pub lossless: bool,
+    /// 1–100, used only when `lossless` is false.
+    pub quality: u8,
+    /// Keep EXIF and XMP. The ICC profile is always kept.
+    pub keep_metadata: bool,
+    pub strip_gps: bool,
+    /// Background for formats without alpha (JPEG), sRGB 8-bit.
+    pub background: [u8; 3],
+    pub verify: bool,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Conflict {
+    /// Add " (1)", " (2)", … to the name.
+    Rename,
+    Overwrite,
+    Skip,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputSettings {
+    /// `None` = next to the source file.
+    pub dir: Option<PathBuf>,
+    /// `{name}` is the source file name without extension. Also `{w}`, `{h}`, `{format}`.
+    pub template: String,
+    pub conflict: Conflict,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    Info,
+    Warn,
+    /// The conversion would be wrong, not just lossy; it won't run until the setting changes.
+    Block,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Warning {
+    pub kind: &'static str,
+    pub severity: Severity,
+    pub message: String,
+    /// A format that would avoid this loss.
+    pub suggestion: Option<FormatId>,
+}
+
+fn warn(kind: &'static str, severity: Severity, message: impl Into<String>, suggestion: Option<FormatId>) -> Warning {
+    Warning { kind, severity, message: message.into(), suggestion }
+}
+
+/// What a source contains, for the inspector and the planner.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Inspection {
+    pub info: SourceInfo,
+    pub metadata: MetadataSummary,
+    pub file_size: u64,
+    /// EXIF exists in the file but this decoder can't extract it (TIFF EXIF sub-IFD).
+    pub exif_unreadable: bool,
+}
+
+pub fn inspect_decoded(decoded: &Decoded, bytes: &[u8]) -> Inspection {
+    Inspection {
+        info: decoded.info.clone(),
+        metadata: decoded.meta.summary(),
+        file_size: bytes.len() as u64,
+        exif_unreadable: decoded.info.format == FormatId::Tiff
+            && decoded.meta.exif.is_none()
+            && codecs::generic::tiff_has_exif_ifd(bytes),
+    }
+}
+
+/// Everything the target can't hold, announced before converting.
+pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
+    let target = registry::spec(s.format);
+    let info = &src.info;
+    let mut w = Vec::new();
+    let best_alpha = Some(FormatId::Png);
+
+    if !registry::availability(s.format).write {
+        w.push(warn(
+            "unwritable",
+            Severity::Block,
+            registry::availability(s.format).note.unwrap_or("This format can't be written."),
+            Some(FormatId::Png),
+        ));
+    }
+    if let Some(hdr) = info.cicp.and_then(|c| c.hdr_transfer()) {
+        if s.format != FormatId::Avif {
+            w.push(warn(
+                "hdrToSdr",
+                Severity::Block,
+                format!(
+                    "This is an HDR image ({hdr}). {} can't store HDR, and tone mapping to SDR isn't available yet.",
+                    target.name
+                ),
+                Some(FormatId::Avif),
+            ));
+        }
+    }
+    if info.gain_map {
+        w.push(warn(
+            "gainMapDropped",
+            Severity::Warn,
+            "The HDR gain map isn't carried over: the result shows the standard-range image only.",
+            None,
+        ));
+    }
+    if info.alpha && !target.alpha {
+        let [r, g, b] = s.background;
+        w.push(warn(
+            "alphaFlattened",
+            Severity::Warn,
+            format!(
+                "{} has no transparency. Transparent areas will be filled with #{r:02X}{g:02X}{b:02X}.",
+                target.name
+            ),
+            best_alpha,
+        ));
+    }
+    if info.float && !target.float {
+        let to = output_bit_depth(info, s.format);
+        w.push(warn(
+            "floatClamped",
+            Severity::Warn,
+            format!("32-bit float samples will be stored as {to}-bit integers; values outside 0–1 are clipped."),
+            Some(FormatId::Tiff),
+        ));
+    } else {
+        let to = output_bit_depth(info, s.format);
+        if info.bit_depth > to {
+            let suggestion = if s.format == FormatId::Avif {
+                Some(FormatId::Png)
+            } else if target.bit_depths.contains(&16) {
+                None
+            } else {
+                Some(FormatId::Png)
+            };
+            w.push(warn(
+                "bitDepthReduced",
+                Severity::Warn,
+                format!("{}-bit color will be reduced to {to}-bit.", info.bit_depth),
+                suggestion,
+            ));
+        }
+    }
+    if info.animated && !target.animation {
+        w.push(warn("animationFlattened", Severity::Warn, "Only the first frame of the animation is kept.", None));
+    }
+    if info.cmyk {
+        w.push(warn(
+            "cmyk",
+            Severity::Warn,
+            "This is a CMYK JPEG. It's converted to RGB with a simple formula, so colors may shift.",
+            None,
+        ));
+    }
+
+    let m = &src.metadata;
+    if s.keep_metadata {
+        let mut dropped = Vec::new();
+        if m.exif && !target.metadata.exif {
+            dropped.push("EXIF");
+        }
+        if m.xmp && !target.metadata.xmp {
+            dropped.push("XMP");
+        }
+        if !dropped.is_empty() {
+            w.push(warn(
+                "metadataDropped",
+                Severity::Warn,
+                format!("{} can't hold {} metadata yet; it will be left out.", target.name, dropped.join(" or ")),
+                Some(FormatId::Png),
+            ));
+        }
+        if src.exif_unreadable {
+            w.push(warn(
+                "metadataUnreadable",
+                Severity::Warn,
+                "This TIFF's EXIF data can't be read yet, so it won't be copied.",
+                None,
+            ));
+        }
+        if m.gps && s.strip_gps {
+            w.push(warn("gpsStripped", Severity::Info, "GPS location will be removed.", None));
+        }
+    } else if m.exif || m.xmp {
+        w.push(warn("metadataStripped", Severity::Info, "EXIF and XMP metadata will be removed.", None));
+    }
+    if !m.icc && info.cicp.is_some_and(|c| c.hdr_transfer().is_none()) && s.format != FormatId::Avif {
+        w.push(warn(
+            "profileSynthesized",
+            Severity::Info,
+            "The source describes its colors with CICP codes; an equivalent ICC profile will be embedded.",
+            None,
+        ));
+    }
+    if !target.lossless {
+        w.push(warn(
+            "lossy",
+            Severity::Info,
+            format!(
+                "{} is always lossy: re-encoding at quality {} changes pixels slightly. PNG keeps every pixel.",
+                target.name, s.quality
+            ),
+            Some(FormatId::Png),
+        ));
+    } else if !s.lossless {
+        w.push(warn("lossy", Severity::Info, format!("Lossy compression at quality {}.", s.quality), None));
+    }
+    if !s.lossless && s.format == FormatId::Webp && !info.grayscale {
+        w.push(warn(
+            "chromaSubsampled",
+            Severity::Warn,
+            "Lossy WebP always stores color at half resolution, so fine colored edges soften. Lossless WebP keeps full detail.",
+            Some(FormatId::Webp),
+        ));
+    }
+    w
+}
+
+/// Integer bits per channel the output will use.
+pub fn output_bit_depth(info: &SourceInfo, format: FormatId) -> u8 {
+    let depths = registry::spec(format).bit_depths;
+    let want = if info.float { 16 } else { info.bit_depth };
+    if format == FormatId::Avif {
+        return match want {
+            0..=8 => 8,
+            9..=10 => 10,
+            _ => 12,
+        };
+    }
+    depths.iter().copied().filter(|&d| d >= want).min().unwrap_or(*depths.last().unwrap())
+}
+
+/// Convert pixels to exactly what the encoder takes.
+fn prepare_pixels(decoded: &Decoded, s: &ConvertSettings) -> DynamicImage {
+    use DynamicImage::*;
+    let img = &decoded.image;
+    let alpha = img.color().has_alpha();
+    let gray = !img.color().has_color();
+    let high = output_bit_depth(&decoded.info, s.format) > 8;
+    match s.format {
+        FormatId::Jpeg => {
+            let flat = if alpha { flatten(img, s.background) } else { img.clone() };
+            if gray { ImageLuma8(flat.to_luma8()) } else { ImageRgb8(flat.to_rgb8()) }
+        }
+        FormatId::Png => match img {
+            ImageRgb32F(_) => ImageRgb16(img.to_rgb16()),
+            ImageRgba32F(_) => ImageRgba16(img.to_rgba16()),
+            _ => img.clone(),
+        },
+        FormatId::Webp => {
+            if alpha {
+                ImageRgba8(img.to_rgba8())
+            } else {
+                ImageRgb8(img.to_rgb8())
+            }
+        }
+        FormatId::Tiff => match img {
+            ImageLumaA8(_) => ImageRgba8(img.to_rgba8()),
+            ImageLumaA16(_) => ImageRgba16(img.to_rgba16()),
+            _ => img.clone(),
+        },
+        FormatId::Avif | FormatId::Heic => match (high, gray, alpha) {
+            (false, true, false) => ImageLuma8(img.to_luma8()),
+            (false, true, true) => ImageLumaA8(img.to_luma_alpha8()),
+            (false, false, false) => ImageRgb8(img.to_rgb8()),
+            (false, false, true) => ImageRgba8(img.to_rgba8()),
+            (true, true, false) => ImageLuma16(img.to_luma16()),
+            (true, true, true) => ImageLumaA16(img.to_luma_alpha16()),
+            (true, false, false) => ImageRgb16(img.to_rgb16()),
+            (true, false, true) => ImageRgba16(img.to_rgba16()),
+        },
+    }
+}
+
+/// Composite over a solid background at 16-bit precision.
+fn flatten(img: &DynamicImage, bg: [u8; 3]) -> DynamicImage {
+    let src = img.to_rgba16();
+    let bg = bg.map(|c| c as u32 * 257);
+    let out = image::ImageBuffer::from_fn(src.width(), src.height(), |x, y| {
+        let p = src.get_pixel(x, y);
+        let a = p[3] as u32;
+        let mix = |c: u16, b: u32| ((c as u32 * a + b * (65535 - a) + 32767) / 65535) as u16;
+        image::Rgb([mix(p[0], bg[0]), mix(p[1], bg[1]), mix(p[2], bg[2])])
+    });
+    DynamicImage::ImageRgb16(out)
+}
+
+/// Metadata as it will be written into the target.
+fn prepare_metadata(decoded: &Decoded, prepared: &DynamicImage, s: &ConvertSettings) -> Result<Metadata> {
+    let target = registry::spec(s.format);
+    let src = &decoded.meta;
+    let mut out = Metadata::default();
+
+    // ICC: always kept when the target can hold it.
+    let mut icc = src.icc.clone();
+    if icc.is_none() && s.format != FormatId::Avif {
+        if let Some(cicp) = decoded.info.cicp {
+            icc = color::icc_from_cicp(cicp)?;
+        }
+    }
+    if let Some(profile) = &icc {
+        let gray_profile = color::icc_color_space(profile) == Some(*b"GRAY");
+        let rgb_pixels = prepared.color().has_color();
+        if gray_profile && rgb_pixels {
+            icc = Some(color::gray_icc_to_rgb(profile)?);
+        }
+    }
+    if target.metadata.icc {
+        out.icc = icc;
+    }
+
+    if s.keep_metadata {
+        if target.metadata.exif {
+            out.exif = src.exif.clone();
+            if s.strip_gps {
+                if let Some(exif) = out.exif.as_mut() {
+                    metadata::exif::strip_gps(exif);
+                }
+            }
+        }
+        if target.metadata.xmp {
+            out.xmp = match (&src.xmp, s.strip_gps) {
+                (Some(x), true) => metadata::xmp::strip_gps(x),
+                (x, _) => x.clone(),
+            };
+        }
+    }
+    if s.format == FormatId::Jpeg {
+        // Segments over 64 KB can't be written; the planner already warned.
+        let dropped = codecs::jpeg::oversized_metadata(&out);
+        if dropped.contains(&"EXIF") {
+            out.exif = None;
+        }
+        if dropped.contains(&"XMP") {
+            out.xmp = None;
+        }
+    }
+    Ok(out)
+}
+
+pub fn encode(decoded: &Decoded, s: &ConvertSettings) -> Result<(Vec<u8>, DynamicImage, Metadata)> {
+    let prepared = prepare_pixels(decoded, s);
+    let meta = prepare_metadata(decoded, &prepared, s)?;
+    let quality = s.quality.clamp(1, 100);
+    let bytes = match s.format {
+        FormatId::Jpeg => codecs::jpeg::encode(&prepared, &meta, quality)?,
+        FormatId::Png => codecs::png::encode(&prepared, &meta)?,
+        FormatId::Webp => codecs::webp::encode(&prepared, &meta, s.lossless, quality)?,
+        FormatId::Tiff => codecs::tiff::encode(&prepared, &meta)?,
+        FormatId::Avif => codecs::heif::encode_avif(
+            &prepared,
+            &meta,
+            decoded.info.cicp,
+            &codecs::heif::AvifOptions {
+                lossless: s.lossless,
+                quality,
+                bit_depth: output_bit_depth(&decoded.info, s.format),
+            },
+        )?,
+        FormatId::Heic => return Err(Error::WriteUnsupported(FormatId::Heic)),
+    };
+    Ok((bytes, prepared, meta))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kept {
+    pub source: bool,
+    pub output: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyReport {
+    pub width: u32,
+    pub height: u32,
+    pub bit_depth: u8,
+    pub channels: u8,
+    pub alpha: bool,
+    pub icc: Kept,
+    /// The output's profile is byte-identical to the one we meant to embed.
+    pub icc_identical: bool,
+    pub icc_description: Option<String>,
+    pub exif: Kept,
+    pub xmp: Kept,
+    pub gps: Kept,
+    /// Decoded output equals the encoded pixels exactly.
+    pub pixels_identical: bool,
+    /// Peak signal-to-noise ratio of the output against the encoded pixels (dB); None if identical.
+    pub psnr: Option<f64>,
+    pub decoder: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConvertReport {
+    pub source: PathBuf,
+    /// `None` if the item was skipped (conflict policy).
+    pub output: Option<PathBuf>,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub warnings: Vec<Warning>,
+    pub verify: Option<VerifyReport>,
+    pub elapsed_ms: u64,
+}
+
+pub fn verify(output: &[u8], prepared: &DynamicImage, written: &Metadata, src: &Decoded) -> Result<VerifyReport> {
+    let out = codecs::decode(output)?;
+    let bits = out.info.bit_depth.min(16);
+    let (identical, psnr) = compare(prepared, &out.image, bits);
+    let src_meta = src.meta.summary();
+    let out_meta = out.meta.summary();
+    Ok(VerifyReport {
+        width: out.info.width,
+        height: out.info.height,
+        bit_depth: out.info.bit_depth,
+        channels: out.info.channels,
+        alpha: out.info.alpha,
+        icc: Kept { source: src_meta.icc || src.info.cicp.is_some(), output: out_meta.icc || out.info.cicp.is_some() },
+        icc_identical: written.icc == out.meta.icc,
+        icc_description: out_meta.icc_description,
+        exif: Kept { source: src_meta.exif, output: out_meta.exif },
+        xmp: Kept { source: src_meta.xmp, output: out_meta.xmp },
+        gps: Kept { source: src_meta.gps, output: out_meta.gps },
+        pixels_identical: identical,
+        psnr,
+        decoder: out.info.decoder,
+    })
+}
+
+/// Compare two images at `bits` precision: (identical, PSNR in dB when not identical).
+pub fn compare(a: &DynamicImage, b: &DynamicImage, bits: u8) -> (bool, Option<f64>) {
+    if a.dimensions() != b.dimensions() {
+        return (false, Some(0.0));
+    }
+    let channels = if a.color().has_alpha() || b.color().has_alpha() { 4 } else { 3 };
+    let (av, bv) = if channels == 4 {
+        (a.to_rgba16().into_raw(), b.to_rgba16().into_raw())
+    } else {
+        (a.to_rgb16().into_raw(), b.to_rgb16().into_raw())
+    };
+    let bits = bits.clamp(1, 16) as u32;
+    let max = ((1u32 << bits) - 1) as f64;
+    let q = |v: u16| ((v as u32 * ((1 << bits) - 1) + 32767) / 65535) as i64;
+    let mut se = 0f64;
+    let mut identical = true;
+    for (&x, &y) in av.iter().zip(&bv) {
+        let d = q(x) - q(y);
+        if d != 0 {
+            identical = false;
+            se += (d * d) as f64;
+        }
+    }
+    if identical {
+        return (true, None);
+    }
+    let mse = se / av.len() as f64;
+    (false, Some(10.0 * (max * max / mse).log10()))
+}
+
+/// Resolve the output path for `source` according to the naming template and conflict policy.
+/// `Ok(None)` means skip.
+pub fn output_path(
+    source: &Path,
+    info: &SourceInfo,
+    s: &ConvertSettings,
+    o: &OutputSettings,
+) -> Result<Option<PathBuf>> {
+    let stem = source.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let spec = registry::spec(s.format);
+    let mut name = o
+        .template
+        .replace("{name}", stem)
+        .replace("{w}", &info.width.to_string())
+        .replace("{h}", &info.height.to_string())
+        .replace("{format}", &spec.extensions[0]);
+    // Never let a template escape the destination folder.
+    name = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    if name.trim().is_empty() {
+        name = stem.to_string();
+    }
+    let dir = o.dir.clone().unwrap_or_else(|| source.parent().map(Path::to_path_buf).unwrap_or_default());
+    let ext = spec.extensions[0];
+    let candidate = dir.join(format!("{name}.{ext}"));
+
+    let same_as_source = |p: &Path| match (fs::canonicalize(p), fs::canonicalize(source)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+
+    if !candidate.exists() {
+        return Ok(Some(candidate));
+    }
+    match o.conflict {
+        Conflict::Skip => Ok(None),
+        Conflict::Overwrite if same_as_source(&candidate) => Err(Error::WouldOverwriteSource(candidate)),
+        Conflict::Overwrite => Ok(Some(candidate)),
+        Conflict::Rename => {
+            for i in 1..10_000 {
+                let p = dir.join(format!("{name} ({i}).{ext}"));
+                if !p.exists() {
+                    return Ok(Some(p));
+                }
+            }
+            Err(Error::Exists(candidate))
+        }
+    }
+}
+
+/// Write via a temporary file in the same folder, then rename, so a crash or a full disk never
+/// leaves a truncated image behind under the final name.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir).map_err(|source| Error::Write { path: dir.to_path_buf(), source })?;
+    let tmp = dir.join(format!(".{}.pictotoy-tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("out")));
+    fs::write(&tmp, bytes).map_err(|source| Error::Write { path: tmp.clone(), source })?;
+    fs::rename(&tmp, path).map_err(|source| {
+        let _ = fs::remove_file(&tmp);
+        Error::Write { path: path.to_path_buf(), source }
+    })
+}
+
+pub fn read(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).map_err(|source| Error::Read { path: path.to_path_buf(), source })
+}
+
+pub fn convert(source: &Path, s: &ConvertSettings, o: &OutputSettings) -> Result<ConvertReport> {
+    let started = Instant::now();
+    let bytes = read(source)?;
+    let decoded = codecs::decode(&bytes)?;
+    let inspection = inspect_decoded(&decoded, &bytes);
+    let warnings = plan(&inspection, s);
+    if let Some(block) = warnings.iter().find(|w| w.severity == Severity::Block) {
+        return Err(Error::encode(s.format, &block.message));
+    }
+
+    let Some(out_path) = output_path(source, &decoded.info, s, o)? else {
+        return Ok(ConvertReport {
+            source: source.to_path_buf(),
+            output: None,
+            bytes_in: bytes.len() as u64,
+            bytes_out: 0,
+            warnings,
+            verify: None,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        });
+    };
+    let (encoded, prepared, written) = encode(&decoded, s)?;
+    let verify = if s.verify { Some(verify(&encoded, &prepared, &written, &decoded)?) } else { None };
+    write_atomic(&out_path, &encoded)?;
+
+    Ok(ConvertReport {
+        source: source.to_path_buf(),
+        output: Some(out_path),
+        bytes_in: bytes.len() as u64,
+        bytes_out: encoded.len() as u64,
+        warnings,
+        verify,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}

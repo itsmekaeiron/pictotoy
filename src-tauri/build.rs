@@ -29,7 +29,8 @@ fn copy_vcpkg_dlls() {
         println!("cargo:warning=could not locate the target profile directory from OUT_DIR");
         return;
     };
-    for dll in ["heif.dll", "libde265.dll"] {
+    // heif.dll links libde265 (HEVC decode) and aom (AV1 decode + encode).
+    for dll in ["heif.dll", "libde265.dll", "aom.dll"] {
         let src = bin.join(dll);
         println!("cargo:rerun-if-changed={}", src.display());
         if let Err(error) = fs::copy(&src, profile_dir.join(dll)) {
