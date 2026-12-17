@@ -8,7 +8,6 @@ import {
   ArrowDownToLine,
   Ban,
   BookmarkPlus,
-  Check,
   CheckCircle2,
   ChevronDown,
   CircleAlert,
@@ -22,9 +21,11 @@ import {
   Info,
   ListX,
   Loader2,
+  Palette,
   Pause,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Square,
   Trash2,
   X,
@@ -40,7 +41,6 @@ import {
   type ConvertSettings,
   type FormatEntry,
   type Inspection,
-  type LookSettings,
   type ResultStats,
   type Stage,
   type UpscaleModel,
@@ -49,9 +49,11 @@ import {
   type Warning,
 } from "./ipc";
 import { AboutDialog } from "./AboutDialog";
+import { Segmented, Toggle } from "./controls";
+import { useInspectorTab, type InspectorTab } from "./inspector";
+import { LookPanel, lookLabel } from "./LookStudio";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { springs, useSpring } from "./motion";
-import { LOOKS, SEASONS, currentSeason, lookById, type SeasonId } from "./looks";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { isActive, isPending, isRunnable, pageOf, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
@@ -241,52 +243,6 @@ function Toast() {
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
-  );
-}
-
-/** A choice among a few options. Arrow keys move the choice, as in any radio group. */
-function Segmented<T extends string | number | boolean>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: { value: T; label: string; ariaLabel?: string }[];
-  value: T;
-  onChange: (value: T) => void;
-}) {
-  const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const current = options.findIndex((o) => o.value === value);
-  const onKeyDown = (event: React.KeyboardEvent) => {
-    const delta = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
-    if (!delta) return;
-    event.preventDefault();
-    const next = (Math.max(current, 0) + delta + options.length) % options.length;
-    onChange(options[next].value);
-    refs.current[next]?.focus();
-  };
-  return (
-    <div className="segmented" role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
-      {options.map((option, i) => (
-        <button
-          key={String(option.value)}
-          ref={(el) => {
-            refs.current[i] = el;
-          }}
-          type="button"
-          role="radio"
-          aria-checked={option.value === value}
-          aria-label={option.ariaLabel}
-          title={option.ariaLabel}
-          tabIndex={i === (current < 0 ? 0 : current) ? 0 : -1}
-          className={option.value === value ? "is-active" : ""}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
     </div>
   );
 }
@@ -602,7 +558,7 @@ function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: 
   const fidelity = s.identical ? "identical pixels" : s.psnr !== null ? `${s.psnr.toFixed(1)} dB` : "";
   const size = s.bytes !== null ? `about ${formatBytes(s.bytes)}` : null;
   // A look and upscaling change pixels by design; fidelity compares against the adjusted image.
-  const look = settings.look && settings.look.strength > 0 ? `${lookById(settings.look.id).name} look` : null;
+  const look = settings.look && settings.look.strength > 0 ? `${lookLabel(settings.look)} look` : null;
   const upscaled = settings.upscale ? `Upscaled ${settings.upscale.factor}×` : null;
   const resized = settings.maxEdge !== null && after.view.width !== (item.inspection?.info.width ?? 0) * (settings.upscale?.factor ?? 1) ? `${after.view.width} × ${after.view.height}` : null;
   const changed = look || upscaled || resized;
@@ -635,6 +591,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   const look = settings.look && settings.look.strength > 0 && !item?.warnings.some((w) => w.kind === "lookHdr") ? settings.look : null;
   const color = !(item?.inspection?.info.grayscale ?? false);
   const [graded, setGraded] = useState<ViewInfo | null>(null);
+  const lookKey = look ? JSON.stringify(look) : null;
 
   useEffect(() => {
     if (!path) {
@@ -669,7 +626,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseId, look?.id, look?.strength, color]);
+  }, [baseId, lookKey, color]);
   const shown = !compare && look && graded ? graded : (before.value ?? null);
 
   // The right side: the saved file if it matches the current settings, otherwise the result of
@@ -861,7 +818,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
                   transition={snappy}
                 >
                   <span className="compare-label">
-                    {lookById(look.id).name} look{look.strength < 100 ? ` · ${look.strength}%` : ""} · <kbd>Space</kbd> compares with the original
+                    {lookLabel(look)} look{look.strength < 100 ? ` · ${look.strength}%` : ""} · <kbd>Space</kbd> compares with the original
                   </span>
                 </motion.div>
               )}
@@ -1012,15 +969,58 @@ function WarningList({ warnings, onSuggest }: { warnings: Warning[]; onSuggest: 
   );
 }
 
-function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
+const INSPECTOR_TABS: { id: InspectorTab; label: string; icon: typeof Info }[] = [
+  { id: "convert", label: "Convert", icon: SlidersHorizontal },
+  { id: "look", label: "Look", icon: Palette },
+  { id: "details", label: "Details", icon: Info },
+];
+
+/** The inspector's tabs. Arrow keys move between them, as in any tab list. */
+function InspectorTabs({ lookOn, issues }: { lookOn: boolean; issues: number }) {
+  const tab = useInspectorTab((s) => s.tab);
+  const setTab = useInspectorTab((s) => s.setTab);
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    const i = INSPECTOR_TABS.findIndex((x) => x.id === tab);
+    const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: INSPECTOR_TABS.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    const j = (next + INSPECTOR_TABS.length) % INSPECTOR_TABS.length;
+    setTab(INSPECTOR_TABS[j].id);
+    refs.current[j]?.focus();
+  };
   return (
-    <label className={`check-row${disabled ? " is-disabled" : ""}`}>
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
-      <span className="check-indicator">
-        <Check size={12} aria-hidden="true" />
-      </span>
-      {label}
-    </label>
+    <div className="inspector-tabs" role="tablist" aria-label="Settings" onKeyDown={onKeyDown}>
+      {INSPECTOR_TABS.map(({ id, label, icon: Icon }, i) => {
+        const active = id === tab;
+        const badge = id === "look" && lookOn ? "on" : id === "details" && issues > 0 ? String(issues) : null;
+        return (
+          <button
+            key={id}
+            ref={(el) => {
+              refs.current[i] = el;
+            }}
+            id={`inspector-tab-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            aria-controls={`inspector-panel-${id}`}
+            tabIndex={active ? 0 : -1}
+            className={`inspector-tab${active ? " is-active" : ""}`}
+            onClick={() => setTab(id)}
+          >
+            <Icon size={15} aria-hidden="true" />
+            {label}
+            {badge === "on" && <span className="tab-dot" aria-label="(a look is on)" />}
+            {badge && badge !== "on" && (
+              <span className="tab-badge" aria-label={`(${badge} ${badge === "1" ? "issue" : "issues"})`}>
+                {badge}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1053,229 +1053,242 @@ function Inspector() {
 
   const chooseFolder = chooseOutputFolder;
   const retry = useWorkspaceStore((s) => s.retry);
+  const tab = useInspectorTab((s) => s.tab);
+  const setTab = useInspectorTab((s) => s.setTab);
+  const selectedIssues = selected ? selected.warnings.filter((w) => w.severity !== "info").length + (selected.status === "failed" ? 1 : 0) : 0;
 
   return (
-    <aside className="inspector-panel" aria-label="Conversion settings">
-      <div className="inspector-heading">
-        <div>
-          <p className="eyebrow">OUTPUT</p>
-          <h2>Convert to</h2>
-        </div>
-      </div>
+    <aside className="inspector-panel" aria-label="Settings">
+      <InspectorTabs lookOn={settings.look !== null} issues={selectedIssues} />
 
-      <div className="inspector-content">
-        <PresetSection />
+      <div
+        className="inspector-content"
+        role="tabpanel"
+        id={`inspector-panel-${tab}`}
+        aria-labelledby={`inspector-tab-${tab}`}
+        tabIndex={-1}
+      >
+        {tab === "convert" && (
+          <>
+            <PresetSection />
 
-        <section className="setting-section">
-          <label className="field-label" htmlFor="format-select">
-            Format
-          </label>
-          <div className="select-wrap">
-            <select id="format-select" value={settings.format} onChange={(e) => setFormat(e.target.value as typeof settings.format)}>
-              {writable.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-              {unwritable.length > 0 && (
-                <optgroup label="Read only">
-                  {unwritable.map((f) => (
-                    <option key={f.id} value={f.id} disabled title={f.note ?? undefined}>
+            <section className="setting-section">
+              <label className="field-label" htmlFor="format-select">
+                Format
+              </label>
+              <div className="select-wrap">
+                <select id="format-select" value={settings.format} onChange={(e) => setFormat(e.target.value as typeof settings.format)}>
+                  {writable.map((f) => (
+                    <option key={f.id} value={f.id}>
                       {f.name}
                     </option>
                   ))}
-                </optgroup>
-              )}
-            </select>
-            <ChevronDown size={15} aria-hidden="true" />
-          </div>
-          {spec && (
-            <p className="field-hint">
-              {[
-                spec.bitDepths.length > 1 || spec.float
-                  ? `Up to ${spec.float ? "32-bit float" : `${spec.bitDepths[spec.bitDepths.length - 1]}-bit`}`
-                  : `${spec.bitDepths[0]}-bit`,
-                spec.alpha ? "transparency" : "no transparency",
-                spec.palette && "256 colors",
-                spec.animation && "animation",
-                spec.lossless && spec.lossy ? "lossless or lossy" : spec.lossless ? "lossless" : "lossy",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </p>
-          )}
-
-          {spec?.lossless && spec.lossy && (
-            <Segmented
-              label="Compression"
-              options={[
-                { value: true, label: "Lossless" },
-                { value: false, label: "Lossy" },
-              ]}
-              value={settings.lossless}
-              onChange={(lossless) => updateSettings({ lossless })}
-            />
-          )}
-
-          {lossy && (
-            <div className="quality-control">
-              <div className="setting-row">
-                <label className="field-label" htmlFor="quality-range">
-                  Quality
-                </label>
-                <span className="numeric-value">{settings.quality}</span>
+                  {unwritable.length > 0 && (
+                    <optgroup label="Read only">
+                      {unwritable.map((f) => (
+                        <option key={f.id} value={f.id} disabled title={f.note ?? undefined}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <ChevronDown size={15} aria-hidden="true" />
               </div>
-              <input
-                id="quality-range"
-                className="range-input"
-                type="range"
-                min="50"
-                max="100"
-                value={settings.quality}
-                onChange={(e) => updateSettings({ quality: Number(e.target.value) })}
+              {spec && (
+                <p className="field-hint">
+                  {[
+                    spec.bitDepths.length > 1 || spec.float
+                      ? `Up to ${spec.float ? "32-bit float" : `${spec.bitDepths[spec.bitDepths.length - 1]}-bit`}`
+                      : `${spec.bitDepths[0]}-bit`,
+                    spec.alpha ? "transparency" : "no transparency",
+                    spec.palette && "256 colors",
+                    spec.animation && "animation",
+                    spec.lossless && spec.lossy ? "lossless or lossy" : spec.lossless ? "lossless" : "lossy",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              )}
+
+              {spec?.lossless && spec.lossy && (
+                <Segmented
+                  label="Compression"
+                  options={[
+                    { value: true, label: "Lossless" },
+                    { value: false, label: "Lossy" },
+                  ]}
+                  value={settings.lossless}
+                  onChange={(lossless) => updateSettings({ lossless })}
+                />
+              )}
+
+              {lossy && (
+                <div className="quality-control">
+                  <div className="setting-row">
+                    <label className="field-label" htmlFor="quality-range">
+                      Quality
+                    </label>
+                    <span className="numeric-value">{settings.quality}</span>
+                  </div>
+                  <input
+                    id="quality-range"
+                    className="range-input"
+                    type="range"
+                    min="50"
+                    max="100"
+                    value={settings.quality}
+                    onChange={(e) => updateSettings({ quality: Number(e.target.value) })}
+                  />
+                  <div className="range-labels">
+                    <span>Smaller file</span>
+                    <span>Higher detail</span>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            <SizeSection />
+
+            <UpscaleSection />
+
+            <section className="setting-section">
+              <p className="field-label">Metadata</p>
+              <Toggle checked={settings.keepMetadata} onChange={(v) => updateSettings({ keepMetadata: v })} label="Keep EXIF and XMP" />
+              <Toggle
+                checked={settings.stripGps}
+                disabled={!settings.keepMetadata}
+                onChange={(v) => updateSettings({ stripGps: v })}
+                label="Remove GPS location"
               />
-              <div className="range-labels">
-                <span>Smaller file</span>
-                <span>Higher detail</span>
+              <p className="field-hint">The color profile is always kept so colors stay accurate.</p>
+            </section>
+
+            <section className="setting-section">
+              <p className="field-label">Save to</p>
+              <div className="destination">
+                <span className="truncate" title={output.dir ?? undefined}>
+                  {output.dir ?? "Next to the originals"}
+                </span>
+                <button type="button" className="text-button" onClick={chooseFolder}>
+                  Change…
+                </button>
+                {output.dir && (
+                  <button type="button" className="text-button" onClick={() => updateOutput({ dir: null })}>
+                    Reset
+                  </button>
+                )}
               </div>
-            </div>
-          )}
-        </section>
-
-        <LookSection />
-
-        <SizeSection />
-
-        <UpscaleSection />
-
-        {selected?.inspection && (
-          <section className="setting-section">
-            <p className="field-label">Selected image</p>
-            <dl className="facts">
-              <dt>Size</dt>
-              <dd>
-                {selected.inspection.info.width} × {selected.inspection.info.height}
-              </dd>
-              <dt>Depth</dt>
-              <dd>
-                {selected.inspection.info.float ? "32-bit float" : `${selected.inspection.info.bitDepth}-bit`}
-                {selected.inspection.info.grayscale ? " gray" : ""}
-                {selected.inspection.info.alpha ? " + alpha" : ""}
-                {selected.inspection.info.cmyk ? " (from CMYK)" : ""}
-              </dd>
-              {selected.inspection.info.frames > 1 && (
-                <>
-                  <dt>Frames</dt>
-                  <dd>{selected.inspection.info.frames}</dd>
-                </>
-              )}
-              {selected.inspection.info.pages != null && selected.inspection.info.pages > 1 && (
-                <>
-                  <dt>Pages</dt>
-                  <dd>{selected.inspection.info.pages}</dd>
-                </>
-              )}
-              {selected.inspection.info.renderedDpi != null && (
-                <>
-                  <dt>Rendered</dt>
-                  <dd>At {selected.inspection.info.renderedDpi} dpi</dd>
-                </>
-              )}
-              <dt>Color</dt>
-              <dd className="truncate" title={colorLabel(selected.inspection)}>
-                {colorLabel(selected.inspection)}
-              </dd>
-              <dt>Metadata</dt>
-              <dd>
-                {[
-                  selected.inspection.metadata.exif && "EXIF",
-                  selected.inspection.metadata.xmp && "XMP",
-                  selected.inspection.metadata.gps && "GPS",
-                ]
-                  .filter(Boolean)
-                  .join(" · ") || "None"}
-              </dd>
-            </dl>
-            <WarningList warnings={selected.warnings} onSuggest={suggest} />
-          </section>
+              <label className="field-label field-label-spaced" htmlFor="name-template">
+                File name
+              </label>
+              <input
+                id="name-template"
+                className="text-input"
+                value={output.template}
+                spellCheck={false}
+                onChange={(e) => updateOutput({ template: e.target.value })}
+                aria-describedby="name-template-hint"
+              />
+              <p className="field-hint" id="name-template-hint">
+                <code>{"{name}"}</code> original name · <code>{"{w}"}</code> <code>{"{h}"}</code> size ·{" "}
+                <code>{"{format}"}</code>
+              </p>
+              <label className="field-label field-label-spaced" htmlFor="conflict-select">
+                If the file exists
+              </label>
+              <div className="select-wrap">
+                <select
+                  id="conflict-select"
+                  value={output.conflict}
+                  onChange={(e) => updateOutput({ conflict: e.target.value as typeof output.conflict })}
+                >
+                  <option value="rename">Keep both (add a number)</option>
+                  <option value="skip">Skip</option>
+                  <option value="overwrite">Replace</option>
+                </select>
+                <ChevronDown size={15} aria-hidden="true" />
+              </div>
+              <Toggle checked={settings.verify} onChange={(v) => updateSettings({ verify: v })} label="Verify output after saving" />
+            </section>
+          </>
         )}
 
-        {selected?.report?.verify && <VerifyPanel item={selected} />}
-        {selected?.status === "failed" && selected.error && (
-          <section className="setting-section">
-            <p className="warning warning-block" role="alert">
-              <CircleAlert size={14} aria-hidden="true" />
-              <span title={selected.error.detail}>{selected.error.message}</span>
-            </p>
-            {selected.error.detail && <p className="field-hint error-detail">{selected.error.detail}</p>}
-            {isRetryable(selected) && (
-              <button type="button" className="text-button" onClick={() => void retry([selected.id])}>
-                <RotateCcw size={14} aria-hidden="true" />
-                Retry
-              </button>
+        {tab === "look" && <LookPanel />}
+
+        {tab === "details" && (
+          <>
+            {!selected && <p className="field-hint details-empty">Select an image in the queue to see its size, color, metadata and what converting it changes.</p>}
+            {selected?.inspection && (
+              <section className="setting-section">
+                <p className="field-label">Selected image</p>
+                <dl className="facts">
+                  <dt>Size</dt>
+                  <dd>
+                    {selected.inspection.info.width} × {selected.inspection.info.height}
+                  </dd>
+                  <dt>Depth</dt>
+                  <dd>
+                    {selected.inspection.info.float ? "32-bit float" : `${selected.inspection.info.bitDepth}-bit`}
+                    {selected.inspection.info.grayscale ? " gray" : ""}
+                    {selected.inspection.info.alpha ? " + alpha" : ""}
+                    {selected.inspection.info.cmyk ? " (from CMYK)" : ""}
+                  </dd>
+                  {selected.inspection.info.frames > 1 && (
+                    <>
+                      <dt>Frames</dt>
+                      <dd>{selected.inspection.info.frames}</dd>
+                    </>
+                  )}
+                  {selected.inspection.info.pages != null && selected.inspection.info.pages > 1 && (
+                    <>
+                      <dt>Pages</dt>
+                      <dd>{selected.inspection.info.pages}</dd>
+                    </>
+                  )}
+                  {selected.inspection.info.renderedDpi != null && (
+                    <>
+                      <dt>Rendered</dt>
+                      <dd>At {selected.inspection.info.renderedDpi} dpi</dd>
+                    </>
+                  )}
+                  <dt>Color</dt>
+                  <dd className="truncate" title={colorLabel(selected.inspection)}>
+                    {colorLabel(selected.inspection)}
+                  </dd>
+                  <dt>Metadata</dt>
+                  <dd>
+                    {[
+                      selected.inspection.metadata.exif && "EXIF",
+                      selected.inspection.metadata.xmp && "XMP",
+                      selected.inspection.metadata.gps && "GPS",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "None"}
+                  </dd>
+                </dl>
+                <WarningList warnings={selected.warnings} onSuggest={suggest} />
+              </section>
             )}
-          </section>
+
+            {selected?.report?.verify && <VerifyPanel item={selected} />}
+            {selected?.status === "failed" && selected.error && (
+              <section className="setting-section">
+                <p className="warning warning-block" role="alert">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <span title={selected.error.detail}>{selected.error.message}</span>
+                </p>
+                {selected.error.detail && <p className="field-hint error-detail">{selected.error.detail}</p>}
+                {isRetryable(selected) && (
+                  <button type="button" className="text-button" onClick={() => void retry([selected.id])}>
+                    <RotateCcw size={14} aria-hidden="true" />
+                    Retry
+                  </button>
+                )}
+              </section>
+            )}
+          </>
         )}
-
-        <section className="setting-section">
-          <p className="field-label">Metadata</p>
-          <Toggle checked={settings.keepMetadata} onChange={(v) => updateSettings({ keepMetadata: v })} label="Keep EXIF and XMP" />
-          <Toggle
-            checked={settings.stripGps}
-            disabled={!settings.keepMetadata}
-            onChange={(v) => updateSettings({ stripGps: v })}
-            label="Remove GPS location"
-          />
-          <p className="field-hint">The color profile is always kept so colors stay accurate.</p>
-        </section>
-
-        <section className="setting-section">
-          <p className="field-label">Save to</p>
-          <div className="destination">
-            <span className="truncate" title={output.dir ?? undefined}>
-              {output.dir ?? "Next to the originals"}
-            </span>
-            <button type="button" className="text-button" onClick={chooseFolder}>
-              Change…
-            </button>
-            {output.dir && (
-              <button type="button" className="text-button" onClick={() => updateOutput({ dir: null })}>
-                Reset
-              </button>
-            )}
-          </div>
-          <label className="field-label field-label-spaced" htmlFor="name-template">
-            File name
-          </label>
-          <input
-            id="name-template"
-            className="text-input"
-            value={output.template}
-            spellCheck={false}
-            onChange={(e) => updateOutput({ template: e.target.value })}
-            aria-describedby="name-template-hint"
-          />
-          <p className="field-hint" id="name-template-hint">
-            <code>{"{name}"}</code> original name · <code>{"{w}"}</code> <code>{"{h}"}</code> size ·{" "}
-            <code>{"{format}"}</code>
-          </p>
-          <label className="field-label field-label-spaced" htmlFor="conflict-select">
-            If the file exists
-          </label>
-          <div className="select-wrap">
-            <select
-              id="conflict-select"
-              value={output.conflict}
-              onChange={(e) => updateOutput({ conflict: e.target.value as typeof output.conflict })}
-            >
-              <option value="rename">Keep both (add a number)</option>
-              <option value="skip">Skip</option>
-              <option value="overwrite">Replace</option>
-            </select>
-            <ChevronDown size={15} aria-hidden="true" />
-          </div>
-          <Toggle checked={settings.verify} onChange={(v) => updateSettings({ verify: v })} label="Verify output after saving" />
-        </section>
       </div>
 
       <div className="inspector-footer">
@@ -1285,6 +1298,11 @@ function Inspector() {
             {blocked.length > 0
               ? `${blocked.length} ${blocked.length === 1 ? "image needs" : "images need"} a different format and will be skipped.`
               : "Some images will lose detail. Select one to see what changes."}
+            {selected && tab !== "details" && (
+              <button type="button" className="text-button footer-link" onClick={() => setTab("details")}>
+                Review
+              </button>
+            )}
           </p>
         )}
         <RunFooter formatName={spec?.name ?? ""} />
@@ -1625,137 +1643,6 @@ function PresetSection() {
 }
 
 const SIZE_CHOICES = [1080, 2048, 3840] as const;
-
-/** Look previews per image path (object URLs), kept for the last few images. */
-const lookPreviewCache = new Map<string, string[]>();
-const LOOK_PREVIEW_EDGE = 280;
-
-function useLookPreviews(path: string | null) {
-  const [urls, setUrls] = useState<string[] | null>(() => (path && lookPreviewCache.get(path)) || null);
-  useEffect(() => {
-    if (!path) return setUrls(null);
-    const cached = lookPreviewCache.get(path);
-    if (cached) return setUrls(cached);
-    let live = true;
-    setUrls(null);
-    ipc.lookPreviews(path, LOOK_PREVIEW_EDGE).then(
-      (next) => {
-        lookPreviewCache.set(path, next);
-        if (lookPreviewCache.size > 6) {
-          const [oldest, old] = lookPreviewCache.entries().next().value!;
-          lookPreviewCache.delete(oldest);
-          old.forEach((u) => URL.revokeObjectURL(u));
-        }
-        if (live) setUrls(next);
-      },
-      () => live && setUrls(null),
-    );
-    return () => {
-      live = false;
-    };
-  }, [path]);
-  return urls;
-}
-
-function LookSection() {
-  const look = useWorkspaceStore((s) => s.settings.look);
-  const selected = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
-  const updateSettings = useWorkspaceStore((s) => s.updateSettings);
-  // Turning the look off and on again restores it; the first time, it opens on today's season.
-  const last = useRef<LookSettings>({ id: LOOKS.find((l) => l.season === currentSeason())!.id, strength: 100 });
-  const [season, setSeason] = useState<SeasonId>(look ? lookById(look.id).season : currentSeason());
-  useEffect(() => {
-    if (look) setSeason(lookById(look.id).season);
-  }, [look?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const previews = useLookPreviews(look && selected?.inspection ? selected.path : null);
-  const hdr = selected?.warnings.some((w) => w.kind === "lookHdr") ?? false;
-
-  const toggle = (on: boolean) => {
-    if (on) updateSettings({ look: last.current });
-    else {
-      if (look) last.current = look;
-      updateSettings({ look: null });
-    }
-  };
-  const current = look ? lookById(look.id) : null;
-  const shownSeason = SEASONS.find((s) => s.id === season)!;
-
-  return (
-    <section className="setting-section" aria-label="Look">
-      <p className="field-label">Look</p>
-      <Toggle checked={look !== null} onChange={toggle} label="Apply a seasonal look" />
-      {look && current && (
-        <>
-          <Segmented
-            label="Season"
-            options={SEASONS.map((s) => ({ value: s.id, label: s.kanji, ariaLabel: s.name }))}
-            value={season}
-            onChange={setSeason}
-          />
-          <p className="look-season">
-            {shownSeason.name} <span className="muted">· {shownSeason.months}</span>
-          </p>
-          <div className="look-grid">
-            {LOOKS.filter((l) => l.season === season).map((l) => {
-              const url = previews?.[LOOKS.indexOf(l) + 1];
-              const active = look.id === l.id;
-              return (
-                <button
-                  key={l.id}
-                  type="button"
-                  className={`look-tile${active ? " is-active" : ""}`}
-                  aria-pressed={active}
-                  aria-label={`${l.name}, ${l.meaning}`}
-                  onClick={() => updateSettings({ look: { ...look, id: l.id } })}
-                >
-                  <span
-                    className="look-thumb"
-                    style={url ? undefined : { background: `linear-gradient(135deg, ${l.swatch[0]}, ${l.swatch[1]} 55%, ${l.swatch[2]})` }}
-                  >
-                    {url && <img src={url} alt="" draggable={false} />}
-                  </span>
-                  <span className="look-name">{l.name}</span>
-                  <span className="look-meaning">
-                    <span className="look-kanji" lang="ja">
-                      {l.kanji}
-                    </span>
-                    {l.meaning}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="field-hint">
-            <strong>{current.name}</strong> ({current.meaning}). {current.description}
-          </p>
-          <div className="quality-control">
-            <div className="setting-row">
-              <label className="field-label" htmlFor="look-strength">
-                Strength
-              </label>
-              <span className="numeric-value">{look.strength}%</span>
-            </div>
-            <input
-              id="look-strength"
-              className="range-input"
-              type="range"
-              min="0"
-              max="100"
-              step="5"
-              value={look.strength}
-              onChange={(e) => updateSettings({ look: { ...look, strength: Number(e.target.value) } })}
-            />
-            <div className="range-labels">
-              <span>Subtle</span>
-              <span>Full</span>
-            </div>
-          </div>
-          {hdr && <p className="field-hint status-warn">HDR images keep their colors: looks aren't applied to PQ/HLG yet.</p>}
-        </>
-      )}
-    </section>
-  );
-}
 
 function SizeSection() {
   const maxEdge = useWorkspaceStore((s) => s.settings.maxEdge);

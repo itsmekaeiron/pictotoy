@@ -357,7 +357,12 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
             warn(
                 "look",
                 Severity::Info,
-                format!("Look: {} at {}%. Colors and tones are changed on purpose.", look.id.name(), look.strength.min(100)),
+                format!(
+                    "Look: {}{} at {}%. Colors and tones are changed on purpose.",
+                    look.id.name(),
+                    if look.recipe.is_some() && look.id != looks::LookId::Custom { " (adjusted)" } else { "" },
+                    look.strength.min(100)
+                ),
                 None,
             )
         } else {

@@ -1268,7 +1268,7 @@ fn perf_probe() {
     let t = Instant::now();
     let _ = crate::looks::previews(&decoded, 280).unwrap();
     println!("look previews     {:>7.0} ms  (decode excluded)", t.elapsed().as_secs_f64() * 1e3);
-    let look = crate::looks::LookSettings { id: crate::looks::LookId::Momiji, strength: 100 };
+    let look = crate::looks::LookSettings { id: crate::looks::LookId::Momiji, strength: 100, recipe: None };
     let t = Instant::now();
     let _ = crate::looks::apply(decoded.clone(), &look).unwrap();
     println!("look full image   {:>7.0} ms", t.elapsed().as_secs_f64() * 1e3);

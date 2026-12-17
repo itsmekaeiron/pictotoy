@@ -257,6 +257,12 @@ pub async fn view_tile(id: u64, level: u32, x: u32, y: u32, views: State<'_, Arc
     blocking(move || Ok(Response::new(views.tile(id, level, x, y)?))).await
 }
 
+/// Every look broken down into its editable controls: `looks::ALL` in order, then Custom.
+#[tauri::command]
+pub fn look_recipes() -> Vec<crate::looks::Recipe> {
+    crate::looks::recipes()
+}
+
 /// A live preview of a look on an open view: tiles are graded as they're requested.
 #[tauri::command]
 pub fn open_look_view(

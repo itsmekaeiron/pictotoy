@@ -9,6 +9,7 @@ import { useSpring } from "./motion";
 import { isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
 import type { ConvertSettings, UpscaleSettings } from "./ipc";
 import { viewerControls } from "./viewer/controls";
+import { useInspectorTab } from "./inspector";
 
 export type Command = {
   id: string;
@@ -97,6 +98,10 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
       add("View", "zoom-in", "Zoom in", () => viewerControls.current?.zoomBy(2), { shortcut: `${mod}+` });
       add("View", "zoom-out", "Zoom out", () => viewerControls.current?.zoomBy(0.5), { shortcut: `${mod}−` });
     }
+    const tabs = useInspectorTab.getState();
+    if (tabs.tab !== "convert") add("View", "tab-convert", "Show conversion settings", () => tabs.setTab("convert"), { keywords: "format quality size upscale output tab" });
+    if (tabs.tab !== "look") add("View", "tab-look", "Show looks and adjustments", () => tabs.setTab("look"), { keywords: "filter color grade edit adjust tab" });
+    if (tabs.tab !== "details") add("View", "tab-details", "Show image details", () => tabs.setTab("details"), { keywords: "info warnings metadata tab" });
     if (s.items.length > 1) {
       add("View", "next", "Next image", () => s.selectAdjacent(1), { shortcut: "↓" });
       add("View", "previous", "Previous image", () => s.selectAdjacent(-1), { shortcut: "↑" });
@@ -136,7 +141,10 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
     for (const l of LOOKS) {
       if (settings.look?.id === l.id) continue;
       const season = SEASONS.find((x) => x.id === l.season)!;
-      add("Looks", `look-${l.id}`, `Look: ${l.name} ${l.kanji} (${l.meaning})`, () => set({ look: { id: l.id, strength: settings.look?.strength ?? 100 } }), {
+      add("Looks", `look-${l.id}`, `Look: ${l.name} ${l.kanji} (${l.meaning})`, () => {
+        set({ look: { id: l.id, strength: settings.look?.strength || 100, recipe: null } });
+        useInspectorTab.getState().setTab("look");
+      }, {
         keywords: `filter color grade season japan ${season.name} ${season.kanji} ${l.description}`,
       });
     }

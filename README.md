@@ -32,9 +32,10 @@ To update, run the newer installer; it upgrades the app in place.
 - **Nothing lost without warning.** Bit depth, transparency, color profiles, EXIF and XMP are
   kept. Before converting, Pictotoy lists anything the target format can't hold and suggests a
   format that can. An optional Verify step re-reads each saved file to confirm it.
-- **Seasonal looks.** Ten color looks inspired by Japan's seasons, from Sakura in spring to
-  Yukigeshiki snowscapes in winter, with live previews of your photo and a strength slider.
-  See [Seasonal looks](#seasonal-looks).
+- **Seasonal looks.** Twenty color looks inspired by Japan's seasons, from Sakura in spring to
+  Sumi-e ink painting in winter, shown live on your photo. Each look opens up into the controls
+  it is made of (light, color, toning and selective color), so you can adjust any part of it
+  or build your own. See [Seasonal looks](#seasonal-looks).
 - **AI upscaling.** 2×, 3× or 4× with Real-ESRGAN (photo and illustration models) and an
   adjustable denoise, or Lanczos3 without a GPU. See [How upscaling works](#how-upscaling-works).
 - **Batches.** Convert whole folders in parallel, with pause, resume, cancel, retry and undo.
@@ -93,6 +94,9 @@ Presets and settings are stored on this computer only.
 
 A preset holds every conversion setting: format, compression, size limit, upscaling, metadata
 and verify. The inspector shows which preset the current settings match, or "Custom settings".
+The inspector has three tabs: **Convert** (preset, format, size, upscaling, metadata, where to
+save), **Look**, and **Details** (the selected image and what converting it changes; a badge
+counts its warnings).
 
 | Preset | Settings |
 | --- | --- |
@@ -168,10 +172,11 @@ white balance does.
 
 ## Seasonal looks
 
-Turn on **Apply a seasonal look** in the inspector, pick a season, then a look. Each tile
+Open the **Look** tab in the inspector and pick a look; filter by season if you like. Each tile
 previews the selected photo with that look, and the main view shows the look on the full image
 as soon as you pick it, at any zoom. Press Space to compare the original with the exact
 converted result. **Strength** blends between the original (0%) and the full look (100%).
+**Original** removes the look.
 
 | Season | Look | Meaning | Character |
 | --- | --- | --- | --- |
@@ -186,8 +191,41 @@ converted result. **Strength** blends between the original (0%) and the full loo
 | 冬 Winter | Yukigeshiki 雪景色 | Snowscape | Clean bright whites, cool blue shadows, quiet colors |
 | | Fuyu no Akari 冬の灯 | Winter lights | Warm illuminations glowing against cool blue shadows |
 
-The picker opens on the current season in Japan. Looks are also in the command palette
-(Ctrl+K, then type a look or season name), and presets remember the look and its strength.
+More looks for each season:
+
+| Season | Look | Meaning | Character |
+| --- | --- | --- | --- |
+| 春 Spring | Ume 梅 | Plum blossom | Crisp early-spring air; deep magenta-pink blossoms, clean whites |
+| | Nanohana 菜の花 | Rapeseed | Sunny and warm; glowing yellows, fresh greens, clear blue sky |
+| 梅雨 Rainy season | Kosame 小雨 | Light rain | Soft gray-teal light, low contrast, quiet colors |
+| | Hotaru 蛍 | Fireflies | Dark teal dusk with small yellow-green glows |
+| 夏 Summer | Umi 海 | The sea | Airy and bright; turquoise water, sun-bleached sand |
+| | Yūyake 夕焼け | Sunset glow | Warm orange and rose light over violet shadows |
+| 秋 Autumn | Ichō 銀杏 | Ginkgo gold | Luminous yellows, soft warm light, olive greens |
+| | Tsukimi 月見 | Moon viewing | Deep indigo night, pale gold moonlight |
+| 冬 Winter | Hatsuhinode 初日の出 | First sunrise | Gold and rose light over deep blue shadows |
+| | Sumi-e 墨絵 | Ink painting | Black and white with warm paper whites and cool ink shadows |
+
+### Adjusting a look
+
+Switch from **Looks** to **Adjust** to see what the current look is made of. Every slider
+starts at the look's own value (marked on the track), and the photo updates as you drag:
+
+- **Light:** exposure, contrast, fade blacks, soften whites.
+- **Color:** temperature, tint, saturation, vibrance (spares skin tones), clean highlights.
+- **Toning:** a hue and amount for the shadows and for the highlights.
+- **Selective color:** the colors the look changes (for example Sakura's pinks, reds, greens
+  and blues), each with hue shift, saturation and lightness, plus which hues it targets. Add
+  up to eight colors or remove any.
+
+Double-click a slider or use its reset button to return it to the look's value; **Reset to
+<look>** undoes every change. A changed look is marked **Edited** and named "(adjusted)" in
+the preview and the conversion notes. **Custom** starts from the original with every control
+at rest and a row for each main color, to build your own look. Picking another look replaces
+your changes, with **Undo** in the notification.
+
+Looks are also in the command palette (Ctrl+K, then type a look or season name), and presets
+remember the look, its strength and your adjustments.
 
 How a look is applied ([looks.rs](src-tauri/src/looks.rs)):
 
@@ -484,12 +522,15 @@ src/                     React UI
   index.css              design tokens (spacing, type, weights, sizes, colors, light/dark)
   motion.ts              the only spring presets (snappy / smooth / gentle) + reduced-motion hook
   Titlebar.tsx           custom titlebar (macOS overlay traffic lights; drawn caption buttons elsewhere)
-  App.tsx                queue · canvas · inspector, context menus
+  App.tsx                queue · canvas · inspector tabs (Convert, Look, Details), context menus
+  LookStudio.tsx         Look tab: look picker, strength and the look editor
+  controls.tsx           shared form controls (segmented choice, checkbox)
+  inspector.ts           which inspector tab is open
   CommandPalette.tsx     Ctrl+K palette and the commands it offers
   AboutDialog.tsx        version, update check, third-party licenses
   generated/licenses.json  notices for the About screen (npm run licenses)
   presets.ts             built-in presets, custom presets in local storage
-  looks.ts               seasonal look names, seasons and descriptions for the picker
+  looks.ts               look names, seasons, descriptions and hue names for the picker and editor
   store.ts               Zustand queue state; inspection, planning and conversion
   ipc.ts                 typed wrappers for the Rust commands
   viewer/                canvas viewer: tiles, pan/zoom/compare, glide physics

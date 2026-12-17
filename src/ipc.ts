@@ -115,12 +115,64 @@ export type LookId =
   | "momiji"
   | "akibare"
   | "yukigeshiki"
-  | "fuyuNoAkari";
+  | "fuyuNoAkari"
+  | "ume"
+  | "nanohana"
+  | "kosame"
+  | "hotaru"
+  | "umi"
+  | "yuuyake"
+  | "ichou"
+  | "tsukimi"
+  | "hatsuhinode"
+  | "sumie"
+  | "custom";
+
+/** A tint for shadows or highlights. */
+export type ToneRecipe = {
+  /** OKLab hue, degrees. */
+  hue: number;
+  /** 0–100. */
+  amount: number;
+};
+
+/** One selective-color adjustment; a width of 0 marks an empty slot. */
+export type BandRecipe = {
+  /** Center hue (OKLab), degrees. */
+  hue: number;
+  /** Half-width, degrees: 0 (empty) or 10–120. */
+  width: number;
+  /** Hue rotation, degrees: −90–90. */
+  shift: number;
+  /** −100–100. */
+  saturation: number;
+  /** −100–100. */
+  lightness: number;
+};
+
+/** A look broken down into its controls, in slider units (see Recipe in looks.rs). */
+export type Recipe = {
+  /** Hundredths of a stop. */
+  exposure: number;
+  contrast: number;
+  fade: number;
+  soften: number;
+  temperature: number;
+  tint: number;
+  saturation: number;
+  vibrance: number;
+  cleanHighlights: number;
+  shadows: ToneRecipe;
+  highlights: ToneRecipe;
+  bands: BandRecipe[];
+};
 
 export type LookSettings = {
   id: LookId;
   /** 0–100: how much of the look is applied. */
   strength: number;
+  /** The user's edit of the look's controls; absent or null uses the look as it comes. */
+  recipe?: Recipe | null;
 };
 
 export type UpdateInfo = { current: string; latest: string; newer: boolean; url: string };
@@ -261,6 +313,8 @@ export const ipc = {
   openResultView: (path: string, settings: ConvertSettings, space: DisplaySpace) =>
     invoke<ResultView>("open_result_view", { path, settings, space }),
   /** Width and height (u32 LE each), then raw RGBA. */
+  /** Every look's controls: LOOKS in order, then Custom. */
+  lookRecipes: () => invoke<Recipe[]>("look_recipes"),
   /** A live preview of a look on an open view; its tiles are graded as they're requested. */
   openLookView: (base: number, look: LookSettings, color: boolean, space: DisplaySpace) =>
     invoke<ViewInfo>("open_look_view", { base, look, color, space }),

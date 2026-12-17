@@ -145,7 +145,7 @@ export function settingsKey(s: ConvertSettings) {
     s.keepMetadata ? s.stripGps : null,
     s.background,
     s.verify,
-    s.look ? [s.look.id, s.look.strength] : null,
+    s.look ? [s.look.id, s.look.strength, s.look.recipe ?? null] : null,
     upscale,
     s.maxEdge,
   ]);

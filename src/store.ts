@@ -158,6 +158,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
   /** Ask Rust what each inspected item would lose with the current settings. */
   let planSeq = 0;
+  let replanTimer: ReturnType<typeof setTimeout> | undefined;
   const replan = async () => {
     const seq = ++planSeq;
     const ready = get().items.filter((item) => item.inspection);
@@ -506,7 +507,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
     updateSettings: (patch) => {
       set((state) => ({ settings: { ...state.settings, ...patch } }));
-      void replan();
+      // Sliders change settings on every step: plan once they settle.
+      clearTimeout(replanTimer);
+      replanTimer = setTimeout(() => void replan(), 120);
     },
 
     updateOutput: (patch) => set((state) => ({ output: { ...state.output, ...patch } })),

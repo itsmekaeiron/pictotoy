@@ -39,19 +39,42 @@ pub enum LookId {
     Akibare,
     Yukigeshiki,
     FuyuNoAkari,
+    Ume,
+    Nanohana,
+    Kosame,
+    Hotaru,
+    Umi,
+    Yuuyake,
+    Ichou,
+    Tsukimi,
+    Hatsuhinode,
+    Sumie,
+    /// A neutral starting point for the user's own grade: every control at rest.
+    Custom,
 }
 
-pub const ALL: [LookId; 10] = [
+/// The finished looks, grouped by season: the order of the look picker and of `previews`.
+pub const ALL: [LookId; 20] = [
     LookId::Sakura,
     LookId::Hanagasumi,
+    LookId::Ume,
+    LookId::Nanohana,
     LookId::Shinryoku,
     LookId::Ajisai,
+    LookId::Kosame,
+    LookId::Hotaru,
     LookId::Natsuzora,
     LookId::Hanabi,
+    LookId::Umi,
+    LookId::Yuuyake,
     LookId::Momiji,
     LookId::Akibare,
+    LookId::Ichou,
+    LookId::Tsukimi,
     LookId::Yukigeshiki,
     LookId::FuyuNoAkari,
+    LookId::Hatsuhinode,
+    LookId::Sumie,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -60,6 +83,81 @@ pub struct LookSettings {
     pub id: LookId,
     /// 0–100: how much of the look is applied.
     pub strength: u8,
+    /// The user's edit of the look's controls; `None` uses the look as it comes.
+    #[serde(default)]
+    pub recipe: Option<Recipe>,
+}
+
+impl LookSettings {
+    /// The grade to apply: the user's recipe, or the look's own.
+    fn grade(&self) -> Grade {
+        match &self.recipe {
+            Some(r) => Grade::from_recipe(r),
+            None => *self.id.grade(),
+        }
+    }
+}
+
+/// Selective-color slots in a recipe.
+pub const MAX_BANDS: usize = 8;
+
+/// A look broken down into the controls the user can edit, in whole slider units (so settings
+/// compare and hash exactly). Out-of-range values are clamped when the grade is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recipe {
+    /// Hundredths of a stop, −200…200.
+    pub exposure: i16,
+    /// Change of the tone curve's slope at middle gray, percent: −50…100.
+    pub contrast: i16,
+    /// Black lift, thousandths of OKLab lightness: 0…150.
+    pub fade: i16,
+    /// How far white is lowered, thousandths: 0…150.
+    pub soften: i16,
+    /// Cool (−100) … warm (100).
+    pub temperature: i16,
+    /// Green (−100) … magenta (100).
+    pub tint: i16,
+    /// Percent change: −100 (gray) … 100.
+    pub saturation: i16,
+    /// −100…100: extra color for muted colors, sparing skin.
+    pub vibrance: i16,
+    /// 0…100: color removed near white.
+    pub clean_highlights: i16,
+    pub shadows: ToneRecipe,
+    pub highlights: ToneRecipe,
+    pub bands: [BandRecipe; MAX_BANDS],
+}
+
+/// A tint for shadows or highlights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToneRecipe {
+    /// OKLab hue, degrees.
+    pub hue: i16,
+    /// Thousandths of OKLab chroma: 0…100.
+    pub amount: i16,
+}
+
+/// One selective-color adjustment; a width of 0 marks an empty slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BandRecipe {
+    /// Center hue (OKLab), degrees.
+    pub hue: i16,
+    /// Half-width, degrees: 0 (empty) or 10…120.
+    pub width: i16,
+    /// Hue rotation, degrees: −90…90.
+    pub shift: i16,
+    /// Percent change of chroma: −100…100.
+    pub saturation: i16,
+    /// Thousandths of OKLab lightness: −100…100.
+    pub lightness: i16,
+}
+
+/// Every look's recipe, `ALL` in order and then Custom: what the editor starts from.
+pub fn recipes() -> Vec<Recipe> {
+    ALL.iter().chain([&LookId::Custom]).map(|id| id.grade().recipe()).collect()
 }
 
 impl LookId {
@@ -75,6 +173,17 @@ impl LookId {
             LookId::Akibare => "Akibare",
             LookId::Yukigeshiki => "Yukigeshiki",
             LookId::FuyuNoAkari => "Fuyu no Akari",
+            LookId::Ume => "Ume",
+            LookId::Nanohana => "Nanohana",
+            LookId::Kosame => "Kosame",
+            LookId::Hotaru => "Hotaru",
+            LookId::Umi => "Umi",
+            LookId::Yuuyake => "Yūyake",
+            LookId::Ichou => "Ichō",
+            LookId::Tsukimi => "Tsukimi",
+            LookId::Hatsuhinode => "Hatsuhinode",
+            LookId::Sumie => "Sumi-e",
+            LookId::Custom => "Custom",
         }
     }
 
@@ -90,13 +199,24 @@ impl LookId {
             LookId::Akibare => &AKIBARE,
             LookId::Yukigeshiki => &YUKIGESHIKI,
             LookId::FuyuNoAkari => &FUYU_NO_AKARI,
+            LookId::Ume => &UME,
+            LookId::Nanohana => &NANOHANA,
+            LookId::Kosame => &KOSAME,
+            LookId::Hotaru => &HOTARU,
+            LookId::Umi => &UMI,
+            LookId::Yuuyake => &YUUYAKE,
+            LookId::Ichou => &ICHOU,
+            LookId::Tsukimi => &TSUKIMI,
+            LookId::Hatsuhinode => &HATSUHINODE,
+            LookId::Sumie => &SUMIE,
+            LookId::Custom => &CUSTOM,
         }
     }
 }
 
 /// A hue range to adjust. OKLab hue angles: red ≈ 25°, orange ≈ 55°, yellow ≈ 105°,
 /// green ≈ 140°, cyan ≈ 195°, blue ≈ 260°, purple ≈ 305°, magenta/pink ≈ 340°.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Band {
     /// Center hue, degrees.
     hue: f32,
@@ -115,7 +235,7 @@ const fn band(hue: f32, width: f32, shift: f32, chroma: f32, light: f32) -> Band
 }
 
 /// A tint added to shadows or highlights: hue (degrees) and amount (OKLab chroma).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Tint {
     hue: f32,
     amount: f32,
@@ -125,7 +245,7 @@ const fn tint(hue: f32, amount: f32) -> Tint {
     Tint { hue, amount }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Grade {
     /// Stops.
     exposure: f32,
@@ -147,11 +267,22 @@ struct Grade {
     highlight_desaturation: f32,
     shadows: Tint,
     highlights: Tint,
-    bands: &'static [Band],
+    /// Selective color; empty slots have a width of 0.
+    bands: [Band; MAX_BANDS],
+}
+
+/// Fill the band slots from a list (at most `MAX_BANDS`).
+const fn bands(list: &[Band]) -> [Band; MAX_BANDS] {
+    let mut out = [band(0.0, 0.0, 0.0, 1.0, 0.0); MAX_BANDS];
+    let mut i = 0;
+    while i < list.len() {
+        out[i] = list[i];
+        i += 1;
+    }
+    out
 }
 
 /// The identity grade: the tests run it to prove the color paths add nothing.
-#[cfg(test)]
 const NEUTRAL: Grade = Grade {
     exposure: 0.0,
     temperature: 0.0,
@@ -164,7 +295,7 @@ const NEUTRAL: Grade = Grade {
     highlight_desaturation: 0.0,
     shadows: tint(0.0, 0.0),
     highlights: tint(0.0, 0.0),
-    bands: &[],
+    bands: bands(&[]),
 };
 
 // ---- The looks. Spring 春.
@@ -183,12 +314,12 @@ const SAKURA: Grade = Grade {
     highlight_desaturation: 0.2,
     shadows: tint(280.0, 0.02),
     highlights: tint(355.0, 0.022),
-    bands: &[
+    bands: bands(&[
         band(345.0, 45.0, 6.0, 1.25, 0.03),
         band(20.0, 25.0, 6.0, 0.95, 0.01),
         band(135.0, 45.0, 10.0, 0.78, 0.015),
         band(245.0, 40.0, 0.0, 0.9, 0.02),
-    ],
+    ]),
 };
 
 /// 花霞: the spring haze of blossoms seen from afar. Soft, low-contrast pastels with lifted
@@ -205,11 +336,11 @@ const HANAGASUMI: Grade = Grade {
     highlight_desaturation: 0.3,
     shadows: tint(290.0, 0.022),
     highlights: tint(335.0, 0.014),
-    bands: &[
+    bands: bands(&[
         band(345.0, 50.0, 4.0, 1.15, 0.03),
         band(135.0, 50.0, 8.0, 0.8, 0.02),
         band(240.0, 45.0, 0.0, 0.85, 0.02),
-    ],
+    ]),
 };
 
 // ---- Early summer and the rainy season 初夏・梅雨.
@@ -228,11 +359,11 @@ const SHINRYOKU: Grade = Grade {
     highlight_desaturation: 0.2,
     shadows: tint(175.0, 0.014),
     highlights: tint(105.0, 0.012),
-    bands: &[
+    bands: bands(&[
         band(130.0, 45.0, -10.0, 1.3, 0.04),
         band(100.0, 25.0, -4.0, 1.1, 0.02),
         band(235.0, 40.0, -4.0, 1.08, 0.0),
-    ],
+    ]),
 };
 
 /// 紫陽花: hydrangeas in the June rain. Cool, moody and damp: blues and violets deepened,
@@ -249,13 +380,13 @@ const AJISAI: Grade = Grade {
     highlight_desaturation: 0.3,
     shadows: tint(205.0, 0.035),
     highlights: tint(285.0, 0.014),
-    bands: &[
+    bands: bands(&[
         band(290.0, 32.0, 6.0, 1.25, -0.02),
         band(250.0, 30.0, 0.0, 1.08, -0.01),
         band(320.0, 30.0, -6.0, 1.15, 0.0),
         band(140.0, 40.0, 18.0, 0.85, -0.04),
         band(55.0, 35.0, 0.0, 0.85, 0.0),
-    ],
+    ]),
 };
 
 // ---- Summer 夏.
@@ -274,12 +405,12 @@ const NATSUZORA: Grade = Grade {
     highlight_desaturation: 0.2,
     shadows: tint(245.0, 0.018),
     highlights: tint(215.0, 0.008),
-    bands: &[
+    bands: bands(&[
         band(255.0, 35.0, -8.0, 1.3, -0.035),
         band(205.0, 30.0, -6.0, 1.25, 0.01),
         band(140.0, 40.0, 4.0, 1.06, 0.0),
         band(60.0, 30.0, 0.0, 1.05, 0.01),
-    ],
+    ]),
 };
 
 /// 花火: a summer night of fireworks and festival lanterns. Deep blue-black shadows, glowing
@@ -296,13 +427,13 @@ const HANABI: Grade = Grade {
     highlight_desaturation: 0.1,
     shadows: tint(265.0, 0.05),
     highlights: tint(65.0, 0.03),
-    bands: &[
+    bands: bands(&[
         band(45.0, 35.0, 4.0, 1.22, 0.03),
         band(20.0, 25.0, 0.0, 1.15, 0.0),
         band(330.0, 30.0, 0.0, 1.15, 0.0),
         band(260.0, 40.0, 4.0, 1.15, -0.03),
         band(140.0, 40.0, 10.0, 0.8, -0.02),
-    ],
+    ]),
 };
 
 // ---- Autumn 秋.
@@ -321,13 +452,13 @@ const MOMIJI: Grade = Grade {
     highlight_desaturation: 0.2,
     shadows: tint(30.0, 0.02),
     highlights: tint(75.0, 0.018),
-    bands: &[
+    bands: bands(&[
         band(30.0, 30.0, -4.0, 1.3, 0.0),
         band(60.0, 25.0, -4.0, 1.22, 0.01),
         band(95.0, 25.0, -6.0, 1.18, 0.02),
         band(140.0, 40.0, -24.0, 0.7, -0.02),
         band(230.0, 40.0, 0.0, 0.85, 0.0),
-    ],
+    ]),
 };
 
 /// 秋晴れ: a clear autumn day. Golden, low-angled light and mellow contrast, warm highlights
@@ -344,11 +475,11 @@ const AKIBARE: Grade = Grade {
     highlight_desaturation: 0.2,
     shadows: tint(235.0, 0.022),
     highlights: tint(80.0, 0.03),
-    bands: &[
+    bands: bands(&[
         band(75.0, 35.0, -4.0, 1.15, 0.015),
         band(140.0, 45.0, -14.0, 0.8, 0.0),
         band(250.0, 40.0, 4.0, 0.95, 0.0),
-    ],
+    ]),
 };
 
 // ---- Winter 冬.
@@ -367,11 +498,11 @@ const YUKIGESHIKI: Grade = Grade {
     highlight_desaturation: 0.45,
     shadows: tint(255.0, 0.045),
     highlights: tint(235.0, 0.01),
-    bands: &[
+    bands: bands(&[
         band(250.0, 45.0, -6.0, 1.1, 0.0),
         band(30.0, 30.0, 0.0, 1.08, 0.0),
         band(140.0, 45.0, 10.0, 0.7, 0.0),
-    ],
+    ]),
 };
 
 /// 冬の灯: winter illuminations and warm windows on long nights. Warm, glowing lights against
@@ -388,12 +519,248 @@ const FUYU_NO_AKARI: Grade = Grade {
     highlight_desaturation: 0.15,
     shadows: tint(245.0, 0.048),
     highlights: tint(70.0, 0.04),
-    bands: &[
+    bands: bands(&[
         band(60.0, 35.0, -4.0, 1.2, 0.03),
         band(25.0, 25.0, 0.0, 1.12, 0.0),
         band(250.0, 40.0, 0.0, 1.1, -0.03),
         band(140.0, 40.0, 6.0, 0.8, 0.0),
-    ],
+    ]),
+};
+
+// ---- More of spring 春.
+
+/// 梅: plum blossoms in the cold air of early spring. Crisp and slightly cool, blossoms a
+/// deep magenta-pink, greens held back, clean whites.
+const UME: Grade = Grade {
+    exposure: 0.08,
+    temperature: -0.08,
+    tint: 0.12,
+    contrast: 1.04,
+    lift: 0.01,
+    matte: 0.02,
+    saturation: 0.95,
+    vibrance: 0.18,
+    highlight_desaturation: 0.3,
+    shadows: tint(270.0, 0.02),
+    highlights: tint(350.0, 0.016),
+    bands: bands(&[
+        band(345.0, 40.0, -6.0, 1.3, 0.0),
+        band(20.0, 25.0, -4.0, 1.1, 0.0),
+        band(140.0, 45.0, 6.0, 0.8, 0.0),
+        band(250.0, 40.0, 0.0, 0.95, 0.0),
+    ]),
+};
+
+/// 菜の花: rapeseed fields in bloom. Sunny and warm, yellows vivid and luminous, fresh
+/// yellow-greens under a clear blue sky.
+const NANOHANA: Grade = Grade {
+    exposure: 0.12,
+    temperature: 0.14,
+    tint: -0.04,
+    contrast: 1.06,
+    lift: 0.01,
+    matte: 0.02,
+    saturation: 1.05,
+    vibrance: 0.25,
+    highlight_desaturation: 0.2,
+    shadows: tint(200.0, 0.012),
+    highlights: tint(95.0, 0.02),
+    bands: bands(&[
+        band(100.0, 30.0, -6.0, 1.3, 0.03),
+        band(135.0, 35.0, -10.0, 1.1, 0.02),
+        band(255.0, 40.0, -4.0, 1.12, -0.02),
+    ]),
+};
+
+// ---- More of the rainy season 梅雨.
+
+/// 小雨: a light rain. Soft and gray-teal, low contrast, quiet colors and damp, cool air.
+const KOSAME: Grade = Grade {
+    exposure: 0.05,
+    temperature: -0.18,
+    tint: -0.04,
+    contrast: 0.88,
+    lift: 0.05,
+    matte: 0.06,
+    saturation: 0.78,
+    vibrance: 0.1,
+    highlight_desaturation: 0.35,
+    shadows: tint(195.0, 0.03),
+    highlights: tint(210.0, 0.012),
+    bands: bands(&[
+        band(140.0, 45.0, 12.0, 0.9, 0.0),
+        band(240.0, 40.0, -6.0, 0.9, 0.0),
+        band(55.0, 30.0, 0.0, 0.85, 0.0),
+    ]),
+};
+
+/// 蛍: fireflies over a stream at dusk. Dark teal night, small yellow-green glows,
+/// deep contrast.
+const HOTARU: Grade = Grade {
+    exposure: -0.25,
+    temperature: -0.12,
+    tint: -0.06,
+    contrast: 1.15,
+    lift: 0.01,
+    matte: 0.0,
+    saturation: 1.0,
+    vibrance: 0.15,
+    highlight_desaturation: 0.1,
+    shadows: tint(215.0, 0.05),
+    highlights: tint(110.0, 0.04),
+    bands: bands(&[
+        band(100.0, 35.0, 8.0, 1.3, 0.04),
+        band(140.0, 40.0, 12.0, 0.95, -0.03),
+        band(55.0, 30.0, 10.0, 1.1, 0.0),
+        band(255.0, 40.0, -10.0, 1.1, -0.02),
+    ]),
+};
+
+// ---- More of summer 夏.
+
+/// 海: the summer sea. Turquoise water and sun-bleached sand, airy and bright.
+const UMI: Grade = Grade {
+    exposure: 0.12,
+    temperature: 0.06,
+    tint: -0.02,
+    contrast: 1.0,
+    lift: 0.02,
+    matte: 0.03,
+    saturation: 1.02,
+    vibrance: 0.3,
+    highlight_desaturation: 0.25,
+    shadows: tint(215.0, 0.02),
+    highlights: tint(85.0, 0.012),
+    bands: bands(&[
+        band(200.0, 35.0, -6.0, 1.35, 0.03),
+        band(250.0, 35.0, -14.0, 1.15, 0.0),
+        band(60.0, 30.0, 0.0, 1.05, 0.02),
+        band(140.0, 40.0, 18.0, 0.9, 0.0),
+    ]),
+};
+
+/// 夕焼け: a summer sunset. A warm orange and rose glow over violet shadows.
+const YUUYAKE: Grade = Grade {
+    exposure: -0.05,
+    temperature: 0.35,
+    tint: 0.1,
+    contrast: 1.1,
+    lift: 0.01,
+    matte: 0.02,
+    saturation: 1.06,
+    vibrance: 0.2,
+    highlight_desaturation: 0.15,
+    shadows: tint(295.0, 0.035),
+    highlights: tint(50.0, 0.035),
+    bands: bands(&[
+        band(50.0, 35.0, -6.0, 1.25, 0.02),
+        band(25.0, 25.0, 0.0, 1.15, 0.0),
+        band(340.0, 30.0, 0.0, 1.15, 0.0),
+        band(260.0, 40.0, 10.0, 0.9, -0.02),
+    ]),
+};
+
+// ---- More of autumn 秋.
+
+/// 銀杏: ginkgo trees turned gold. Luminous yellows, soft warm light, greens faded to olive.
+const ICHOU: Grade = Grade {
+    exposure: 0.08,
+    temperature: 0.2,
+    tint: -0.02,
+    contrast: 1.02,
+    lift: 0.02,
+    matte: 0.03,
+    saturation: 1.0,
+    vibrance: 0.2,
+    highlight_desaturation: 0.2,
+    shadows: tint(250.0, 0.016),
+    highlights: tint(90.0, 0.03),
+    bands: bands(&[
+        band(95.0, 30.0, -8.0, 1.35, 0.03),
+        band(65.0, 25.0, 0.0, 1.1, 0.01),
+        band(135.0, 40.0, -24.0, 0.8, 0.0),
+        band(245.0, 40.0, 0.0, 0.92, 0.0),
+    ]),
+};
+
+/// 月見: moon viewing on an autumn night. Deep indigo shadows, pale gold moonlight,
+/// quiet colors.
+const TSUKIMI: Grade = Grade {
+    exposure: -0.2,
+    temperature: -0.2,
+    tint: 0.04,
+    contrast: 1.12,
+    lift: 0.02,
+    matte: 0.03,
+    saturation: 0.85,
+    vibrance: 0.1,
+    highlight_desaturation: 0.25,
+    shadows: tint(265.0, 0.045),
+    highlights: tint(85.0, 0.025),
+    bands: bands(&[
+        band(260.0, 40.0, 4.0, 1.12, -0.03),
+        band(90.0, 30.0, -4.0, 1.15, 0.02),
+        band(140.0, 40.0, 20.0, 0.7, -0.02),
+    ]),
+};
+
+// ---- More of winter 冬.
+
+/// 初日の出: the first sunrise of the year. Gold and rose light over deep blue shadows, crisp
+/// and clear.
+const HATSUHINODE: Grade = Grade {
+    exposure: 0.0,
+    temperature: 0.18,
+    tint: 0.08,
+    contrast: 1.12,
+    lift: 0.0,
+    matte: 0.01,
+    saturation: 1.02,
+    vibrance: 0.18,
+    highlight_desaturation: 0.15,
+    shadows: tint(255.0, 0.045),
+    highlights: tint(55.0, 0.04),
+    bands: bands(&[
+        band(55.0, 35.0, -4.0, 1.25, 0.02),
+        band(345.0, 30.0, 6.0, 1.15, 0.01),
+        band(255.0, 40.0, -4.0, 1.1, -0.03),
+        band(140.0, 40.0, 10.0, 0.8, 0.0),
+    ]),
+};
+
+/// 墨絵: ink painting. Black and white with soft, warm paper whites and cool ink shadows.
+const SUMIE: Grade = Grade {
+    exposure: 0.05,
+    temperature: 0.0,
+    tint: 0.0,
+    contrast: 1.12,
+    lift: 0.02,
+    matte: 0.04,
+    saturation: 0.0,
+    vibrance: 0.0,
+    highlight_desaturation: 0.0,
+    shadows: tint(250.0, 0.006),
+    highlights: tint(80.0, 0.01),
+    bands: bands(&[
+
+    ]),
+};
+
+// ---- Custom.
+
+/// The user's own grade: everything at rest, with a selective-color slot for each main hue.
+const CUSTOM: Grade = Grade {
+    bands: bands(&[
+        band(25.0, 30.0, 0.0, 1.0, 0.0),
+        band(55.0, 30.0, 0.0, 1.0, 0.0),
+        band(100.0, 30.0, 0.0, 1.0, 0.0),
+        band(140.0, 35.0, 0.0, 1.0, 0.0),
+        band(195.0, 35.0, 0.0, 1.0, 0.0),
+        band(255.0, 35.0, 0.0, 1.0, 0.0),
+        band(300.0, 30.0, 0.0, 1.0, 0.0),
+        band(340.0, 30.0, 0.0, 1.0, 0.0),
+    ]),
+    ..NEUTRAL
 };
 
 // ---- OKLab (Björn Ottosson), from and to linear BT.709 / sRGB primaries.
@@ -440,6 +807,61 @@ fn hue_distance(a: f32, b: f32) -> f32 {
 const PIVOT: f32 = 0.564_6;
 
 impl Grade {
+    /// The grade a recipe describes, with every value clamped to its range.
+    fn from_recipe(r: &Recipe) -> Grade {
+        let v = |x: i16, lo: i16, hi: i16, scale: f64| (f64::from(x.clamp(lo, hi)) / scale) as f32;
+        let tone = |t: &ToneRecipe| tint(f32::from(t.hue.rem_euclid(360)), v(t.amount, 0, 100, 1000.0));
+        Grade {
+            exposure: v(r.exposure, -200, 200, 100.0),
+            temperature: v(r.temperature, -100, 100, 100.0),
+            tint: v(r.tint, -100, 100, 100.0),
+            contrast: (1.0 + f64::from(r.contrast.clamp(-50, 100)) / 100.0) as f32,
+            lift: v(r.fade, 0, 150, 1000.0),
+            matte: v(r.soften, 0, 150, 1000.0),
+            saturation: (1.0 + f64::from(r.saturation.clamp(-100, 100)) / 100.0) as f32,
+            vibrance: v(r.vibrance, -100, 100, 100.0),
+            highlight_desaturation: v(r.clean_highlights, 0, 100, 100.0),
+            shadows: tone(&r.shadows),
+            highlights: tone(&r.highlights),
+            bands: r.bands.map(|b| {
+                let width = if b.width <= 0 { 0.0 } else { f32::from(b.width.clamp(10, 120)) };
+                band(
+                    f32::from(b.hue.rem_euclid(360)),
+                    width,
+                    f32::from(b.shift.clamp(-90, 90)),
+                    (1.0 + f64::from(b.saturation.clamp(-100, 100)) / 100.0) as f32,
+                    v(b.lightness, -100, 100, 1000.0),
+                )
+            }),
+        }
+    }
+
+    /// This grade as editable controls (exact for every built-in look).
+    fn recipe(&self) -> Recipe {
+        let r = |x: f32, scale: f64| (f64::from(x) * scale).round() as i16;
+        let tone = |t: &Tint| ToneRecipe { hue: t.hue.round() as i16, amount: r(t.amount, 1000.0) };
+        Recipe {
+            exposure: r(self.exposure, 100.0),
+            contrast: r(self.contrast - 1.0, 100.0),
+            fade: r(self.lift, 1000.0),
+            soften: r(self.matte, 1000.0),
+            temperature: r(self.temperature, 100.0),
+            tint: r(self.tint, 100.0),
+            saturation: r(self.saturation - 1.0, 100.0),
+            vibrance: r(self.vibrance, 100.0),
+            clean_highlights: r(self.highlight_desaturation, 100.0),
+            shadows: tone(&self.shadows),
+            highlights: tone(&self.highlights),
+            bands: self.bands.map(|b| BandRecipe {
+                hue: b.hue.round() as i16,
+                width: b.width.round() as i16,
+                shift: b.shift.round() as i16,
+                saturation: r(b.chroma - 1.0, 100.0),
+                lightness: r(b.light, 1000.0),
+            }),
+        }
+    }
+
     /// Linear-light white balance and exposure, as channel gains that keep luminance.
     fn gains(&self) -> [f32; 3] {
         let g = [
@@ -483,9 +905,9 @@ impl Grade {
         let neutral = smoothstep(0.012, 0.05, c);
 
         // Selective color, weighted by the original hue and by how colorful the pixel is.
-        for band in self.bands {
+        for band in &self.bands {
             let d = hue_distance(hue0, band.hue).abs();
-            if d >= band.width {
+            if band.width <= 0.0 || d >= band.width {
                 continue;
             }
             let w = 0.5 * (1.0 + (PI * d / band.width).cos()) * neutral;
@@ -582,7 +1004,7 @@ pub fn apply_image(img: &DynamicImage, profile: Option<&[u8]>, look: &LookSettin
     let color = img.color().has_color();
     let (w, h) = (img.width(), img.height());
     let mut px: Vec<[f32; 4]> = img.to_rgba32f().pixels().map(|p| p.0).collect();
-    grade_pixels(&mut px, &space, look.id.grade(), f32::from(look.strength.min(100)) / 100.0, color, !float)?;
+    grade_pixels(&mut px, &space, &look.grade(), f32::from(look.strength.min(100)) / 100.0, color, !float)?;
     Ok(rebuild(img, w, h, &px))
 }
 
@@ -705,7 +1127,7 @@ fn srgb_lut() -> &'static [f32; 256] {
 /// curve): the viewer's live preview of a look. Pointwise, so tiles can be graded one at a
 /// time as they're shown; `width` is the tile's width, for the dither pattern.
 pub fn grade_tile(rgba: &mut [u8], width: u32, look: &LookSettings, display_p3: bool, color: bool) {
-    let grade = look.id.grade();
+    let grade = look.grade();
     let strength = f32::from(look.strength.min(100)) / 100.0;
     if strength == 0.0 {
         return;
@@ -828,7 +1250,7 @@ pub fn previews(decoded: &Decoded, edge: u32) -> Result<Vec<Vec<u8>>> {
             if !grade {
                 return encode(&small);
             }
-            encode(&apply_image(&small, profile.as_deref(), &LookSettings { id, strength: 100 })?)
+            encode(&apply_image(&small, profile.as_deref(), &LookSettings { id, strength: 100, recipe: None })?)
         })
         .collect();
     for look in looks {
@@ -911,7 +1333,7 @@ mod tests {
                 last = t;
             }
             assert!(g.matte < 1.0 / 3.0);
-            let out = apply_image(&src, None, &LookSettings { id, strength: 100 }).unwrap();
+            let out = apply_image(&src, None, &LookSettings { id, strength: 100, recipe: None }).unwrap();
             assert!(out.as_rgb16().is_some(), "{id:?}: layout changed");
             // The gray row stays ordered in luminance.
             let row: Vec<f32> = (0..256).map(|x| {
@@ -925,14 +1347,66 @@ mod tests {
         }
     }
 
+    /// Every look's recipe is exact, Custom at rest changes nothing, edits take effect and any
+    /// values (even absurd ones from a hand-edited preset) give a safe, increasing tone curve.
+    #[test]
+    fn recipes_round_trip_and_edits_are_safe() {
+        for id in ALL.iter().chain([&LookId::Custom]) {
+            let g = id.grade();
+            assert_eq!(&Grade::from_recipe(&g.recipe()), g, "{id:?}: recipe isn't exact");
+        }
+        assert_eq!(recipes().len(), ALL.len() + 1);
+        let src = ramp16();
+        let custom = apply_image(&src, None, &LookSettings { id: LookId::Custom, strength: 100, recipe: None }).unwrap();
+        let (_, p) = crate::pipeline::compare(&src, &custom, 16);
+        assert!(p.is_none_or(|p| p > 60.0), "custom at rest changed the image: {p:?}");
+
+        let red = DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 4, Rgb([190, 60, 40])));
+        let mut gray = LookId::Momiji.grade().recipe();
+        gray.saturation = -100;
+        gray.vibrance = 0;
+        gray.shadows.amount = 0;
+        gray.highlights.amount = 0;
+        let out = apply_image(&red, None, &LookSettings { id: LookId::Momiji, strength: 100, recipe: Some(gray) }).unwrap();
+        let p = oklab_of(out.as_rgb8().unwrap().get_pixel(1, 1).0);
+        assert!(p[1].hypot(p[2]) < 0.01, "saturation −100 should give gray: {p:?}");
+
+        let wild = |v: i16| Recipe {
+            exposure: v,
+            contrast: v,
+            fade: v,
+            soften: v,
+            temperature: v,
+            tint: v,
+            saturation: v,
+            vibrance: v,
+            clean_highlights: v,
+            shadows: ToneRecipe { hue: v, amount: v },
+            highlights: ToneRecipe { hue: v, amount: v },
+            bands: [BandRecipe { hue: v, width: v, shift: v, saturation: v, lightness: v }; MAX_BANDS],
+        };
+        for v in [i16::MIN, -1000, 1000, i16::MAX] {
+            let g = Grade::from_recipe(&wild(v));
+            let mut last = f32::MIN;
+            for i in 0..=1000 {
+                let t = g.tone(i as f32 / 1000.0 * 1.2);
+                assert!(t > last && t.is_finite(), "{v}: tone not increasing");
+                last = t;
+            }
+            let look = LookSettings { id: LookId::Custom, strength: 100, recipe: Some(wild(v)) };
+            let out = apply_image(&src, None, &look).unwrap();
+            assert!(out.as_rgb16().is_some());
+        }
+    }
+
     #[test]
     fn strength_zero_is_untouched_and_strength_scales() {
         let src = ramp16();
-        let none = apply_image(&src, None, &LookSettings { id: LookId::Momiji, strength: 0 }).unwrap();
+        let none = apply_image(&src, None, &LookSettings { id: LookId::Momiji, strength: 0, recipe: None }).unwrap();
         let (_, p0) = crate::pipeline::compare(&src, &none, 16);
         assert!(p0.is_none_or(|p| p > 70.0), "strength 0 changed the image: {p0:?}");
-        let half = apply_image(&src, None, &LookSettings { id: LookId::Momiji, strength: 50 }).unwrap();
-        let full = apply_image(&src, None, &LookSettings { id: LookId::Momiji, strength: 100 }).unwrap();
+        let half = apply_image(&src, None, &LookSettings { id: LookId::Momiji, strength: 50, recipe: None }).unwrap();
+        let full = apply_image(&src, None, &LookSettings { id: LookId::Momiji, strength: 100, recipe: None }).unwrap();
         let (_, ph) = crate::pipeline::compare(&src, &half, 16);
         let (_, pf) = crate::pipeline::compare(&src, &full, 16);
         assert!(ph.unwrap() > pf.unwrap() + 3.0, "half {ph:?} vs full {pf:?}");
@@ -943,7 +1417,7 @@ mod tests {
     fn looks_have_their_character() {
         let patch = |rgb: [u8; 3], id: LookId| {
             let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 4, Rgb(rgb)));
-            let out = apply_image(&img, None, &LookSettings { id, strength: 100 }).unwrap();
+            let out = apply_image(&img, None, &LookSettings { id, strength: 100, recipe: None }).unwrap();
             let p = out.as_rgb8().unwrap().get_pixel(1, 1).0;
             (oklab_of(rgb), oklab_of(p))
         };
@@ -975,11 +1449,11 @@ mod tests {
     #[test]
     fn gray_stays_gray_and_alpha_is_kept() {
         let gray = DynamicImage::ImageLumaA16(ImageBuffer::from_fn(64, 4, |x, _| LumaA([(x * 1000) as u16, 1234])));
-        let out = apply_image(&gray, None, &LookSettings { id: LookId::Ajisai, strength: 100 }).unwrap();
+        let out = apply_image(&gray, None, &LookSettings { id: LookId::Ajisai, strength: 100, recipe: None }).unwrap();
         let out = out.as_luma_alpha16().expect("gray + alpha kept");
         assert!(out.pixels().all(|p| p[1] == 1234), "alpha changed");
         let rgba = DynamicImage::ImageRgba8(RgbaImage::from_fn(16, 16, |x, y| Rgba([x as u8 * 16, y as u8 * 16, 128, x as u8 * 10])));
-        let out = apply_image(&rgba, None, &LookSettings { id: LookId::Hanabi, strength: 100 }).unwrap();
+        let out = apply_image(&rgba, None, &LookSettings { id: LookId::Hanabi, strength: 100, recipe: None }).unwrap();
         for (p, q) in rgba.as_rgba8().unwrap().pixels().zip(out.as_rgba8().unwrap().pixels()) {
             assert_eq!(p[3], q[3]);
         }
@@ -989,7 +1463,7 @@ mod tests {
     fn hdr_values_survive() {
         let hdr = DynamicImage::ImageRgb32F(ImageBuffer::from_fn(64, 4, |x, _| Rgb([x as f32 * 0.1, x as f32 * 0.08, 0.02])));
         for id in ALL {
-            let out = apply_image(&hdr, None, &LookSettings { id, strength: 100 }).unwrap();
+            let out = apply_image(&hdr, None, &LookSettings { id, strength: 100, recipe: None }).unwrap();
             let out = out.as_rgb32f().expect("float kept");
             assert!(out.pixels().all(|p| p.0.iter().all(|v| v.is_finite())), "{id:?}: NaN");
             assert!(out.get_pixel(63, 0)[0] > 2.0, "{id:?}: HDR highlights clipped");
@@ -1004,10 +1478,12 @@ mod tests {
         let src = std::env::var("PICTOTOY_LOOK_SHEET").expect("set PICTOTOY_LOOK_SHEET");
         let out = std::env::var("PICTOTOY_LOOK_OUT").expect("set PICTOTOY_LOOK_OUT");
         let (_, decoded) = crate::codecs::open(std::path::Path::new(&src)).unwrap();
-        let tiles = previews(&decoded, 560).unwrap();
-        let imgs: Vec<_> = tiles.iter().map(|b| image::load_from_memory(b).unwrap().to_rgb8()).collect();
+        // One season per row, four looks each (the original preview is left out).
+        let tiles = previews(&decoded, 400).unwrap();
+        let imgs: Vec<_> = tiles[1..].iter().map(|b| image::load_from_memory(b).unwrap().to_rgb8()).collect();
         let (tw, th) = (imgs[0].width(), imgs[0].height());
-        let mut sheet = RgbImage::from_pixel(tw * 4 + 30, th * 3 + 20, Rgb([30, 30, 30]));
+        let rows = (imgs.len() as u32).div_ceil(4);
+        let mut sheet = RgbImage::from_pixel(tw * 4 + 30, th * rows + 10 * (rows - 1), Rgb([30, 30, 30]));
         for (i, img) in imgs.iter().enumerate() {
             let (cx, cy) = ((i as u32 % 4) * (tw + 10), (i as u32 / 4) * (th + 10));
             image::imageops::overlay(&mut sheet, img, i64::from(cx), i64::from(cy));
@@ -1020,7 +1496,7 @@ mod tests {
     fn live_tiles_match_the_conversion() {
         let img = RgbaImage::from_fn(96, 64, |x, y| Rgba([(x * 2 + 40) as u8, (y * 3 + 20) as u8, ((x + y) * 2) as u8, 255]));
         for id in ALL {
-            let look = LookSettings { id, strength: 80 };
+            let look = LookSettings { id, strength: 80, recipe: None };
             let exact = apply_image(&DynamicImage::ImageRgba8(img.clone()), None, &look).unwrap().into_rgba8();
             let mut tile = img.clone().into_raw();
             grade_tile(&mut tile, 96, &look, false, true);

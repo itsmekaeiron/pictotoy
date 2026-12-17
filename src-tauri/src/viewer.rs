@@ -37,6 +37,8 @@ use crate::{
 pub const TILE: u32 = 256;
 /// Views kept in memory at once (bytes). The two being compared are never evicted.
 const BUDGET: usize = 1536 << 20;
+/// Look views kept at once (see `insert_shared`).
+const MAX_LOOK_VIEWS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,6 +159,12 @@ impl Views {
         let used = inner.clock;
         inner.entries.retain(|e| e.key != key);
         inner.entries.push(Entry { id: info.id, key, view, info: info.clone(), stats, bytes, used, grade, base });
+        // Look views cost no memory of their own, but dragging a slider makes one per step:
+        // keep only the most recent few.
+        while inner.entries.iter().filter(|e| e.base.is_some()).count() > MAX_LOOK_VIEWS {
+            let oldest = inner.entries.iter().enumerate().filter(|(_, e)| e.base.is_some()).min_by_key(|(_, e)| e.used).map(|(i, _)| i).unwrap();
+            inner.entries.remove(oldest);
+        }
         // Evict least recently used, but keep the two most recent (a compare pair).
         while inner.entries.iter().map(|e| e.bytes).sum::<usize>() > BUDGET && inner.entries.len() > 2 {
             let oldest = inner.entries.iter().enumerate().min_by_key(|(_, e)| e.used).map(|(i, _)| i).unwrap();
@@ -220,7 +228,7 @@ impl Views {
     /// requested. `color` is false for gray sources, which only get the tonal part. HDR views
     /// aren't graded, matching the conversion.
     pub fn open_look(&self, base: u64, look: LookSettings, color: bool, space: DisplaySpace) -> Result<ViewInfo> {
-        let key = format!("look|{base}|{:?}|{}|{color}|{space:?}", look.id, look.strength);
+        let key = format!("look|{base}|{look:?}|{color}|{space:?}");
         if let Some((info, _)) = self.cached(&key) {
             return Ok(info);
         }
@@ -533,7 +541,7 @@ mod tests {
         let views = Views::default();
         let base = views.open(&path, DisplaySpace::Srgb).unwrap();
         let before = views.tile(base.id, 0, 0, 0).unwrap();
-        let look = LookSettings { id: crate::looks::LookId::Momiji, strength: 100 };
+        let look = LookSettings { id: crate::looks::LookId::Momiji, strength: 100, recipe: None };
         let graded = views.open_look(base.id, look, true, DisplaySpace::Srgb).unwrap();
         assert_ne!(graded.id, base.id);
         assert_eq!((graded.width, graded.height, graded.levels), (base.width, base.height, base.levels));
@@ -545,6 +553,23 @@ mod tests {
         assert_eq!(views.open_look(base.id, look, true, DisplaySpace::Srgb).unwrap().id, graded.id);
         let off = views.open_look(base.id, LookSettings { strength: 0, ..look }, true, DisplaySpace::Srgb).unwrap();
         assert_eq!(views.tile(off.id, 0, 0, 0).unwrap(), before);
+        // An edited recipe is a different view with different pixels, as the editor sends it.
+        let mut recipe: crate::looks::Recipe = serde_json::from_str(&serde_json::to_string(&crate::looks::recipes()[12]).unwrap()).unwrap();
+        recipe.temperature = 97;
+        let json = serde_json::json!({ "id": "momiji", "strength": 100, "recipe": recipe });
+        let edited: LookSettings = serde_json::from_value(json).unwrap();
+        let warm = views.open_look(base.id, edited, true, DisplaySpace::Srgb).unwrap();
+        assert_ne!(warm.id, graded.id);
+        assert_ne!(views.tile(warm.id, 0, 0, 0).unwrap(), tile, "recipe edit applied");
+        // Dragging a slider makes many views; only the latest few are kept, and they still work.
+        for t in 0..20 {
+            recipe.temperature = t;
+            let look = LookSettings { recipe: Some(recipe), ..edited };
+            let v = views.open_look(base.id, look, true, DisplaySpace::Srgb).unwrap();
+            views.tile(v.id, 0, 0, 0).unwrap();
+        }
+        assert!(views.lock().entries.iter().filter(|e| e.base.is_some()).count() <= MAX_LOOK_VIEWS);
+        assert!(views.tile(base.id, 0, 0, 0).is_ok(), "the base view stays");
     }
 
     #[test]
