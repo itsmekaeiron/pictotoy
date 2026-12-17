@@ -36,6 +36,8 @@ pub struct JobItem {
     pub weight: u64,
     /// The people to retouch, as the user picked them; `None` finds every face.
     pub subjects: Option<Vec<crate::faces::Subject>>,
+    /// This photo's own look and retouch; `None` uses the batch's.
+    pub edits: Option<pipeline::PhotoEdits>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -280,7 +282,8 @@ impl Batch {
             }
             let (batch, job) = (self.clone(), job.clone());
             sched.pool.spawn(move || {
-                batch.run(index, &item.path, item.subjects.as_deref(), &job);
+                let own = item.edits.as_ref().map(|e| e.apply(&job.settings));
+                batch.run(index, &item.path, item.subjects.as_deref(), own.as_ref().unwrap_or(&job.settings), &job);
                 let sched = &batch.scheduler;
                 let mut load = sched.lock();
                 load.running -= 1;
@@ -309,8 +312,8 @@ impl Batch {
         sched.notify();
     }
 
-    fn run(&self, index: usize, path: &std::path::Path, subjects: Option<&[crate::faces::Subject]>, job: &Job) {
-        let upscaling = job.settings.upscale.is_some();
+    fn run(&self, index: usize, path: &std::path::Path, subjects: Option<&[crate::faces::Subject]>, settings: &ConvertSettings, job: &Job) {
+        let upscaling = settings.upscale.is_some();
         let checkpoint = |stage: Stage, fraction: f32| -> error::Result<()> {
             if self.is_paused() && !self.is_cancelled(index) {
                 self.event(job, index, ItemState::Paused);
@@ -327,7 +330,7 @@ impl Batch {
             Ok(())
         };
         let cx = pipeline::Context { checkpoint: &checkpoint, claimed: &self.claimed };
-        let result = error::catch(|| pipeline::convert_in(path, &job.settings, &job.output, &cx, subjects));
+        let result = error::catch(|| pipeline::convert_in(path, settings, &job.output, &cx, subjects));
         let c = &self.counts;
         let state = match result {
             Ok(report) => {

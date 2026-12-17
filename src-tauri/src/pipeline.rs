@@ -55,6 +55,23 @@ pub struct ConvertSettings {
     pub max_edge: Option<u32>,
 }
 
+/// One photo's own look and retouch, in place of the batch's.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoEdits {
+    #[serde(default)]
+    pub retouch: Option<RetouchSettings>,
+    #[serde(default)]
+    pub look: Option<LookSettings>,
+}
+
+impl PhotoEdits {
+    /// `settings` with this photo's look and retouch.
+    pub fn apply(&self, settings: &ConvertSettings) -> ConvertSettings {
+        ConvertSettings { retouch: self.retouch, look: self.look, ..settings.clone() }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Conflict {

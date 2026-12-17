@@ -3,10 +3,11 @@ import { motion, useTransform, type MotionValue } from "motion/react";
 import { Check, Loader2, Plus, ScanFace, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Toggle } from "./controls";
+import { EditScope } from "./EditScope";
 import { useInspectorTab } from "./inspector";
 import { ipc, type RetouchSettings, type Subject } from "./ipc";
 import { ChipGroup, Control } from "./LookStudio";
-import { useWorkspaceStore, type Person, type QueueItem } from "./store";
+import { editsInView, useWorkspaceStore, type Person, type QueueItem } from "./store";
 
 type StyleId = "natural" | "soft" | "glass" | "custom";
 
@@ -94,9 +95,9 @@ function faceCrop(url: string | null, s: Subject, w: number, h: number): React.C
 }
 
 export function RetouchPanel() {
-  const retouch = useWorkspaceStore((s) => s.settings.retouch);
+  const retouch = useWorkspaceStore((s) => editsInView(s).retouch);
   const selected = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
-  const updateSettings = useWorkspaceStore((s) => s.updateSettings);
+  const updateSettings = useWorkspaceStore((s) => s.setEdit);
   const detectFaces = useWorkspaceStore((s) => s.detectFaces);
   const last = useRef<RetouchSettings>(RETOUCH_STYLES[0].settings);
   if (retouch) last.current = retouch;
@@ -113,6 +114,7 @@ export function RetouchPanel() {
 
   return (
     <div className="retouch-panel">
+      <EditScope kind="retouch" />
       <section className="setting-section">
         <div className="retouch-head">
           <span className="retouch-mark" aria-hidden="true">

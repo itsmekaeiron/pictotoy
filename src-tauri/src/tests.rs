@@ -552,7 +552,7 @@ mod batch {
     }
 
     fn jobs(paths: &[PathBuf]) -> Vec<JobItem> {
-        paths.iter().map(|p| JobItem { path: p.clone(), weight: 1, subjects: None }).collect()
+        paths.iter().map(|p| JobItem { path: p.clone(), weight: 1, subjects: None, edits: None }).collect()
     }
 
     fn out(dir: &Path, conflict: Conflict) -> OutputSettings {
@@ -565,6 +565,27 @@ mod batch {
             .unwrap_or_default();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_photo_with_its_own_look_gets_it_and_the_others_keep_the_batch_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.png"), dir.path().join("b.png"));
+        let (img_a, img_b) = (write_png(&a, 3), write_png(&b, 3));
+        let mut items = jobs(&[a.clone(), b.clone()]);
+        let look = crate::looks::LookSettings { id: crate::looks::LookId::Sakura, strength: 100, recipe: None };
+        items[1].edits = Some(pipeline::PhotoEdits { look: Some(look), retouch: None });
+
+        let r = run();
+        Scheduler::new(2, u64::MAX)
+            .start(items, settings(FormatId::Png, true), out(dir.path(), Conflict::Rename), r.emit())
+            .wait();
+        let output_of = |i: usize| match &r.finals(2)[i] {
+            ItemState::Done { report } => report.output.clone().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(read_png(&output_of(0)).to_rgb8(), img_a.to_rgb8(), "the batch has no look");
+        assert_ne!(read_png(&output_of(1)).to_rgb8(), img_b.to_rgb8(), "the photo's own look is applied");
     }
 
     #[test]
@@ -719,7 +740,7 @@ mod batch {
             .collect();
         let r = run();
         // Four slots, but every item weighs more than the whole budget.
-        let items = paths.iter().map(|p| JobItem { path: p.clone(), weight: 10, subjects: None }).collect();
+        let items = paths.iter().map(|p| JobItem { path: p.clone(), weight: 10, subjects: None, edits: None }).collect();
         Scheduler::new(4, 5)
             .start(items, settings(FormatId::Png, true), out(dir.path(), Conflict::Rename), r.emit())
             .wait();

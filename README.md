@@ -36,7 +36,8 @@ To update, run the newer installer; it upgrades the app in place.
 - **Seasonal looks.** Twenty color looks inspired by Japan's seasons, from Sakura in spring to
   Sumi-e ink painting in winter, shown live on your photo. Each look opens up into the controls
   it is made of (light, color, toning and selective color), so you can adjust any part of it
-  or build your own. See [Seasonal looks](#seasonal-looks).
+  or build your own. Use one look for every photo or give each photo its own. See
+  [Seasonal looks](#seasonal-looks).
 - **Skin retouch.** Finds the faces in a photo and retouches only their skin: smoothing that
   keeps pores, even tone, brightening, warmth and a soft "glass skin" glow. Choose who gets
   retouched, or draw a box around a face it missed. Eyes, brows, lips and hair stay sharp. See
@@ -232,6 +233,15 @@ your changes, with **Undo** in the notification.
 
 Looks are also in the command palette (Ctrl+K, then type a look or season name), and presets
 remember the look, its strength and your adjustments.
+
+### A look for each photo
+
+A look applies to every photo by default. To give one photo its own, select it and choose
+**This photo** at the top of the Look tab: it starts from the default, and whatever you change
+from then on (look, strength, adjustments) applies to that photo only. The queue marks it with
+a palette icon. **All photos** returns it to the default (Undo brings its own back), and **Use
+for all photos** makes its look the new default. Skin retouch works the same way in the
+Retouch tab. A batch converts each photo with its own look and retouch.
 
 How a look is applied ([looks.rs](src-tauri/src/looks.rs)):
 

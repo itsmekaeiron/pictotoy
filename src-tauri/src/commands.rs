@@ -101,13 +101,16 @@ pub async fn inspect(path: PathBuf, cache: State<'_, Inspections>) -> Result<Ins
 pub fn plan(
     paths: Vec<PathBuf>,
     settings: ConvertSettings,
+    edits: Option<HashMap<PathBuf, pipeline::PhotoEdits>>,
     cache: State<'_, Inspections>,
 ) -> HashMap<PathBuf, Vec<Warning>> {
     let cache = cache.0.lock().unwrap();
+    let edits = edits.unwrap_or_default();
     paths
         .into_iter()
         .filter_map(|p| {
-            let warnings = pipeline::plan(cache.get(&p)?, &settings);
+            let own = edits.get(&p).map(|e| e.apply(&settings));
+            let warnings = pipeline::plan(cache.get(&p)?, own.as_ref().unwrap_or(&settings));
             Some((p, warnings))
         })
         .collect()
@@ -178,7 +181,8 @@ pub fn start_batch(
     paths: Vec<PathBuf>,
     settings: ConvertSettings,
     output: OutputSettings,
-    subjects: Option<std::collections::HashMap<PathBuf, Vec<crate::faces::Subject>>>,
+    subjects: Option<HashMap<PathBuf, Vec<crate::faces::Subject>>>,
+    edits: Option<HashMap<PathBuf, pipeline::PhotoEdits>>,
     scheduler: State<'_, Arc<Scheduler>>,
     batches: State<'_, Batches>,
     cache: State<'_, Inspections>,
@@ -186,9 +190,15 @@ pub fn start_batch(
     let items = {
         let cache = cache.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut subjects = subjects.unwrap_or_default();
+        let mut edits = edits.unwrap_or_default();
         paths
             .into_iter()
-            .map(|path| JobItem { weight: weight(cache.get(&path), &settings), subjects: subjects.remove(&path), path })
+            .map(|path| JobItem {
+                weight: weight(cache.get(&path), &settings),
+                subjects: subjects.remove(&path),
+                edits: edits.remove(&path),
+                path,
+            })
             .collect()
     };
     let registry = batches.inner().clone();

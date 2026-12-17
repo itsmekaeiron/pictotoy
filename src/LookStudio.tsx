@@ -3,9 +3,10 @@
 import { ChevronRight, ImageOff, Pencil, Plus, RotateCcw, X } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Segmented } from "./controls";
+import { EditScope } from "./EditScope";
 import { ipc, type BandRecipe, type LookId, type LookSettings, type Recipe } from "./ipc";
 import { CUSTOM_LOOK, EMPTY_BAND, HUE_TRACK, LOOKS, SEASONS, hueColor, hueName, lookById, type Look, type SeasonId } from "./looks";
-import { useWorkspaceStore } from "./store";
+import { editsInView, useWorkspaceStore } from "./store";
 
 // ---- Data.
 
@@ -77,9 +78,9 @@ export function lookLabel(look: LookSettings) {
 // ---- The panel.
 
 export function LookPanel() {
-  const look = useWorkspaceStore((s) => s.settings.look);
+  const look = useWorkspaceStore((s) => editsInView(s).look);
   const selected = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
-  const updateSettings = useWorkspaceStore((s) => s.updateSettings);
+  const updateSettings = useWorkspaceStore((s) => s.setEdit);
   const notify = useWorkspaceStore((s) => s.notify);
   const recipes = useRecipes();
   const previews = useLookPreviews(selected?.inspection ? selected.path : null);
@@ -96,7 +97,7 @@ export function LookPanel() {
     if (previous?.recipe && previous.id !== id) {
       notify(`Your changes to ${lookById(previous.id).name} were replaced.`, {
         label: "Undo",
-        run: () => useWorkspaceStore.getState().updateSettings({ look: previous }),
+        run: () => useWorkspaceStore.getState().setEdit({ look: previous }),
       });
     }
   };
@@ -109,6 +110,7 @@ export function LookPanel() {
 
   return (
     <div className="look-panel">
+      <EditScope kind="look" />
       <section className="setting-section look-current" aria-label="Current look">
         <div className="look-current-row">
           <span className="look-current-thumb" style={thumbOf(current) ? undefined : swatchStyle(current ?? CUSTOM_LOOK)}>
@@ -344,7 +346,7 @@ const TRACKS = {
 };
 
 function Adjust({ look, recipes }: { look: LookSettings | null; recipes: Recipe[] }) {
-  const updateSettings = useWorkspaceStore((s) => s.updateSettings);
+  const updateSettings = useWorkspaceStore((s) => s.setEdit);
   const id = look?.id ?? "custom";
   const base = baseRecipe(recipes, id);
   const recipe = look?.recipe ?? base;

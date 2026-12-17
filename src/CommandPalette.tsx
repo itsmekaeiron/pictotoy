@@ -6,7 +6,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { LOOKS, SEASONS } from "./looks";
 import { useSpring } from "./motion";
-import { isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
+import { editsInView, hasOwn, isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
 import type { ConvertSettings, UpscaleSettings } from "./ipc";
 import { viewerControls } from "./viewer/controls";
 import { useInspectorTab } from "./inspector";
@@ -139,19 +139,39 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
         keywords: "privacy location metadata",
       });
     add("Settings", "verify", settings.verify ? "Don't verify output" : "Verify output after saving", () => set({ verify: !settings.verify }));
-    if (settings.look) add("Looks", "look-off", "Remove the look", () => set({ look: null }), { keywords: "filter color grade none original season" });
-    if (settings.retouch) add("Retouch", "retouch-off", "Turn off skin retouch", () => set({ retouch: null }), { keywords: "face skin portrait" });
+    const setEdit = s.setEdit;
+    const inView = editsInView(s);
+    if (selected?.inspection) {
+      for (const key of ["look", "retouch"] as const) {
+        const noun = key === "look" ? "look" : "skin retouch";
+        if (hasOwn(selected, key)) {
+          add("Looks", `own-${key}-off`, `Use the default ${noun} for ${selected.name}`, () => s.setOwn(selected.id, key, false), {
+            keywords: "per photo this photo all photos default",
+          });
+          add("Looks", `own-${key}-all`, `Use ${selected.name}'s ${noun} for all photos`, () => s.useForAll(selected.id, key), {
+            keywords: "per photo default every",
+          });
+        } else {
+          add("Looks", `own-${key}`, `Give ${selected.name} its own ${noun}`, () => {
+            s.setOwn(selected.id, key, true);
+            useInspectorTab.getState().setTab(key);
+          }, { keywords: "per photo this photo only separate different" });
+        }
+      }
+    }
+    if (inView.look) add("Looks", "look-off", "Remove the look", () => setEdit({ look: null }), { keywords: "filter color grade none original season" });
+    if (inView.retouch) add("Retouch", "retouch-off", "Turn off skin retouch", () => setEdit({ retouch: null }), { keywords: "face skin portrait" });
     for (const st of RETOUCH_STYLES) {
       add("Retouch", `retouch-${st.id}`, `Retouch skin: ${st.label}`, () => {
-        set({ retouch: st.settings });
+        setEdit({ retouch: st.settings });
         useInspectorTab.getState().setTab("retouch");
       }, { keywords: `face skin portrait smooth glow glass beauty people ${st.hint}` });
     }
     for (const l of LOOKS) {
-      if (settings.look?.id === l.id) continue;
+      if (inView.look?.id === l.id) continue;
       const season = SEASONS.find((x) => x.id === l.season)!;
       add("Looks", `look-${l.id}`, `Look: ${l.name} ${l.kanji} (${l.meaning})`, () => {
-        set({ look: { id: l.id, strength: settings.look?.strength || 100, recipe: null } });
+        setEdit({ look: { id: l.id, strength: inView.look?.strength || 100, recipe: null } });
         useInspectorTab.getState().setTab("look");
       }, {
         keywords: `filter color grade season japan ${season.name} ${season.kanji} ${l.description}`,

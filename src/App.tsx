@@ -57,7 +57,7 @@ import { FaceOverlay, RetouchPanel, retouchLabel } from "./Retouch";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { springs, useSpring } from "./motion";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
-import { chosenSubjects, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
+import { chosenSubjects, editsInView, hasOwn, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
 import { viewerControls } from "./viewer/controls";
 import { displaySpace } from "./viewer/tiles";
@@ -327,6 +327,14 @@ function stageLabel(item: QueueItem) {
   return STAGE_LABEL[item.stage ?? "reading"];
 }
 
+/** What a photo has of its own (look, retouch), for its queue row. */
+function ownLabel(item: QueueItem) {
+  const parts: string[] = [];
+  if (hasOwn(item, "look")) parts.push(item.own!.look ? lookLabel(item.own!.look) : "No look");
+  if (hasOwn(item, "retouch")) parts.push(item.own!.retouch ? "Retouch" : "No retouch");
+  return parts.join(", ");
+}
+
 function metaLine(item: QueueItem, paused: boolean) {
   const page = pageOf(item.path);
   const size = item.inspection
@@ -399,7 +407,14 @@ function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number
           <span className="queue-thumbnail" aria-hidden="true" />
         )}
         <span className="queue-file-copy">
-          <span className="queue-file-name">{item.name}</span>
+          <span className="queue-file-name">
+            <span className="truncate">{item.name}</span>
+            {ownLabel(item) && (
+              <span className="queue-own" title={`Its own: ${ownLabel(item)}. Other photos use the defaults.`}>
+                <Palette size={12} aria-label={`Has its own ${ownLabel(item)}`} />
+              </span>
+            )}
+          </span>
           <span className="queue-file-meta" title={item.error?.detail}>
             {metaLine(item, paused)}
           </span>
@@ -572,7 +587,8 @@ function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: 
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
   const item = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
-  const settings = useWorkspaceStore((s) => s.settings);
+  // This photo's settings: the defaults, with its own look and retouch if it has them.
+  const settings = settingsFor(useWorkspaceStore((s) => s.settings), item);
   const formats = useWorkspaceStore((s) => s.formats);
   const reduced = useReducedMotion();
   const smooth = useSpring("smooth");
@@ -1088,6 +1104,10 @@ function InspectorTabs({ lookOn, retouchOn, issues }: { lookOn: boolean; retouch
 }
 
 function Inspector() {
+  const inView = {
+    look: useWorkspaceStore((s) => editsInView(s).look),
+    retouch: useWorkspaceStore((s) => editsInView(s).retouch),
+  };
   const formats = useWorkspaceStore((s) => s.formats);
   const items = useWorkspaceStore((s) => s.items);
   const selected = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
@@ -1122,7 +1142,7 @@ function Inspector() {
 
   return (
     <aside className="inspector-panel" aria-label="Settings">
-      <InspectorTabs lookOn={settings.look !== null} retouchOn={settings.retouch !== null} issues={selectedIssues} />
+      <InspectorTabs lookOn={inView.look !== null} retouchOn={inView.retouch !== null} issues={selectedIssues} />
 
       <div
         className="inspector-content"

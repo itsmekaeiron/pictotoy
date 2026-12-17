@@ -11,6 +11,8 @@ import {
   type FormatId,
   type Inspection,
   type ItemEvent,
+  type LookSettings,
+  type RetouchSettings,
   type OutputSettings,
   type Stage,
   type Subject,
@@ -54,7 +56,37 @@ export type QueueItem = {
   people?: Person[];
   /** Faces are being looked for. */
   detecting?: boolean;
+  /** This photo's own look and/or retouch, in place of the defaults (a key that's absent follows them). */
+  own?: OwnEdits;
 };
+
+export type OwnEdits = { look?: LookSettings | null; retouch?: RetouchSettings | null };
+export type EditKey = keyof OwnEdits;
+
+/** Whether `item` has its own `key` (look or retouch) rather than the default. */
+export const hasOwn = (item: QueueItem | null | undefined, key: EditKey) => item?.own?.[key] !== undefined;
+
+/** The settings `item` is converted with: the defaults, with its own look and retouch if it has them. */
+export function settingsFor(settings: ConvertSettings, item: QueueItem | null | undefined): ConvertSettings {
+  if (!item?.own) return settings;
+  return {
+    ...settings,
+    look: item.own.look !== undefined ? item.own.look : settings.look,
+    retouch: item.own.retouch !== undefined ? item.own.retouch : settings.retouch,
+  };
+}
+
+/** The look and retouch to send for `item` when it differs from the defaults, else null. */
+function photoEdits(settings: ConvertSettings, item: QueueItem) {
+  if (!hasOwn(item, "look") && !hasOwn(item, "retouch")) return null;
+  const s = settingsFor(settings, item);
+  return { look: s.look, retouch: s.retouch };
+}
+
+/** The look and retouch that the panels show and change: the selected photo's own, or the defaults. */
+export function editsInView(state: { settings: ConvertSettings; items: QueueItem[]; selectedId: string | null }) {
+  return settingsFor(state.settings, state.items.find((i) => i.id === state.selectedId));
+}
 
 export type Person = { subject: Subject; on: boolean; /** Drawn by the user rather than detected. */ drawn?: boolean };
 
@@ -119,6 +151,12 @@ type WorkspaceStore = {
   setFormat: (format: FormatId) => void;
   updateSettings: (patch: Partial<ConvertSettings>) => void;
   updateOutput: (patch: Partial<OutputSettings>) => void;
+  /** Change the look or retouch: the selected photo's own if it has one, otherwise the default. */
+  setEdit: (patch: Partial<Pick<ConvertSettings, "look" | "retouch">>) => void;
+  /** Give a photo its own look or retouch (starting from the default), or return it to the default. */
+  setOwn: (id: string, key: EditKey, own: boolean) => void;
+  /** Make a photo's own look (or retouch) the default, for every photo without one of its own. */
+  useForAll: (id: string, key: EditKey) => void;
   /** Look for faces in an item (once; later calls do nothing). */
   detectFaces: (id: string) => Promise<void>;
   /** Choose (or leave out) one person, or everyone with `index` null. */
@@ -189,9 +227,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     const ready = get().items.filter((item) => item.inspection);
     if (ready.length === 0) return;
     try {
+      const { settings } = get();
+      const edits: Record<string, ReturnType<typeof photoEdits>> = {};
+      for (const item of ready) {
+        const own = photoEdits(settings, item);
+        if (own) edits[item.path] = own;
+      }
       const plans = await ipc.plan(
         ready.map((item) => item.path),
-        get().settings,
+        settings,
+        edits,
       );
       if (seq !== planSeq) return; // a newer plan is on its way
       set((state) => ({
@@ -261,7 +306,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
               report: undefined,
               error: undefined,
               inRun: true,
-              convertedWith: runKey(settingsNow, item),
+              convertedWith: runKey(settingsFor(settingsNow, item), item),
             }
           : fresh
             ? { ...item, inRun: false }
@@ -272,17 +317,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     try {
       // The people chosen in each photo; photos never looked at get their faces detected.
       const subjects: Record<string, Subject[]> = {};
-      if (settings.retouch) {
-        for (const t of get().items.filter((i) => ids.has(i.id))) {
-          const chosen = chosenSubjects(t);
-          if (chosen) subjects[t.path] = chosen;
-        }
+      const edits: Record<string, { look: LookSettings | null; retouch: RetouchSettings | null }> = {};
+      for (const t of get().items.filter((i) => ids.has(i.id))) {
+        const chosen = chosenSubjects(t);
+        if (chosen && settingsFor(settings, t).retouch) subjects[t.path] = chosen;
+        const own = photoEdits(settings, t);
+        if (own) edits[t.path] = own;
       }
       const batchId = await ipc.startBatch(
         targets.map((t) => t.path),
         settings,
         output,
         subjects,
+        edits,
       );
       set((state) => ({
         batchIds: [...state.batchIds, batchId],
@@ -463,6 +510,56 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       };
       await Promise.all([worker(), worker(), worker()]);
       await replan();
+    },
+
+    setEdit: (patch) => {
+      const { items, selectedId } = get();
+      const selected = items.find((i) => i.id === selectedId);
+      const ownPatch: OwnEdits = {};
+      const defaults: Partial<ConvertSettings> = {};
+      for (const key of Object.keys(patch) as EditKey[]) {
+        if (hasOwn(selected, key)) ownPatch[key] = patch[key] as never;
+        else defaults[key] = patch[key] as never;
+      }
+      if (Object.keys(ownPatch).length > 0) {
+        set((state) => ({
+          items: state.items.map((i) => (i.id === selectedId ? { ...i, own: { ...i.own, ...ownPatch } } : i)),
+        }));
+      }
+      if (Object.keys(defaults).length > 0) set((state) => ({ settings: { ...state.settings, ...defaults } }));
+      clearTimeout(replanTimer);
+      replanTimer = setTimeout(() => void replan(), 120);
+    },
+
+    setOwn: (id, key, own) => {
+      remember();
+      set((state) => ({
+        items: state.items.map((i) => {
+          if (i.id !== id) return i;
+          const next: OwnEdits = { ...i.own };
+          if (own) next[key] = state.settings[key] as never;
+          else delete next[key];
+          return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
+        }),
+      }));
+      void replan();
+    },
+
+    useForAll: (id, key) => {
+      const item = get().items.find((i) => i.id === id);
+      if (!item || !hasOwn(item, key)) return;
+      remember();
+      const mine = item.own![key];
+      set((state) => ({
+        settings: { ...state.settings, [key]: mine },
+        items: state.items.map((i) => {
+          if (i.id !== id) return i;
+          const next: OwnEdits = { ...i.own };
+          delete next[key];
+          return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
+        }),
+      }));
+      void replan();
     },
 
     detectFaces: async (id) => {

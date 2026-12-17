@@ -1869,7 +1869,8 @@ kbd {
 }
 
 .inspector-content > :first-child,
-.inspector-content > .look-panel > :first-child {
+.inspector-content > .look-panel > :first-child,
+.inspector-content > .retouch-panel > :first-child {
   border-top: 0;
 }
 
@@ -2508,4 +2509,53 @@ kbd {
   position: absolute;
   top: 6px;
   left: calc(50% + 9px);
+}
+
+/* Who a look or retouch applies to */
+.edit-scope .segmented {
+  margin-bottom: var(--space-2);
+}
+
+.edit-scope .field-hint {
+  margin-bottom: 0;
+}
+
+.inline-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-strong);
+  cursor: pointer;
+  font: inherit;
+  font-weight: var(--weight-medium);
+}
+
+.inline-link:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+.inline-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.queue-own {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent-strong);
+}
+
+.queue-file-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.queue-own {
+  flex: 0 0 auto;
 }

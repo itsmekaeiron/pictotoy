@@ -198,6 +198,9 @@ export type RetouchSettings = {
   warmth: number;
 };
 
+/** One photo's own look and retouch, in place of the batch's. */
+export type PhotoEdits = { look: LookSettings | null; retouch: RetouchSettings | null };
+
 export type UpdateInfo = { current: string; latest: string; newer: boolean; url: string };
 
 export type UpscalerStatus = { installed: boolean; available: boolean; gpus: string[]; reason: string | null };
@@ -305,8 +308,9 @@ export const ipc = {
   checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
   expandPaths: (paths: string[]) => invoke<string[]>("expand_paths", { paths }),
   inspect: (path: string) => invoke<Inspection>("inspect", { path }),
-  plan: (paths: string[], settings: ConvertSettings) =>
-    invoke<Record<string, Warning[]>>("plan", { paths, settings }),
+  /** `edits` gives some files their own look and retouch. */
+  plan: (paths: string[], settings: ConvertSettings, edits?: Record<string, PhotoEdits | null>) =>
+    invoke<Record<string, Warning[]>>("plan", { paths, settings, edits: edits ?? null }),
   /** Preview bytes (JPEG or PNG with the source ICC profile embedded) as an object URL. */
   preview: async (path: string, maxEdge: number) => {
     const bytes = await invoke<ArrayBuffer>("preview", { path, maxEdge });
@@ -329,8 +333,14 @@ export const ipc = {
   },
   /** Queues a batch and returns its id at once; progress arrives through the listeners below. */
   /** `subjects` names the people to retouch in some files; the others are detected. */
-  startBatch: (paths: string[], settings: ConvertSettings, output: OutputSettings, subjects?: Record<string, Subject[]>) =>
-    invoke<number>("start_batch", { paths, settings, output, subjects: subjects ?? null }),
+  /** `edits` gives some files their own look and retouch. */
+  startBatch: (
+    paths: string[],
+    settings: ConvertSettings,
+    output: OutputSettings,
+    subjects?: Record<string, Subject[]>,
+    edits?: Record<string, PhotoEdits>,
+  ) => invoke<number>("start_batch", { paths, settings, output, subjects: subjects ?? null, edits: edits ?? null }),
   pauseBatch: (id: number) => invoke<void>("pause_batch", { id }),
   resumeBatch: (id: number) => invoke<void>("resume_batch", { id }),
   /** Cancels the whole batch, or only `paths` in it. */
