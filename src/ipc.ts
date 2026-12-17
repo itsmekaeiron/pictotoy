@@ -175,6 +175,29 @@ export type LookSettings = {
   recipe?: Recipe | null;
 };
 
+/** A person to retouch: the face box and five landmarks (eyes, nose, mouth corners), in source pixels. */
+export type Subject = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Absent for a face the user drew. */
+  landmarks?: [number, number][] | null;
+  score?: number;
+};
+
+/** Skin retouching, applied to the chosen people before the look. */
+export type RetouchSettings = {
+  /** 0–100 each. */
+  smooth: number;
+  texture: number;
+  even: number;
+  brighten: number;
+  glow: number;
+  /** −50…50. */
+  warmth: number;
+};
+
 export type UpdateInfo = { current: string; latest: string; newer: boolean; url: string };
 
 export type UpscalerStatus = { installed: boolean; available: boolean; gpus: string[]; reason: string | null };
@@ -187,6 +210,8 @@ export type ConvertSettings = {
   stripGps: boolean;
   background: [number, number, number];
   verify: boolean;
+  /** Skin retouching of the people in the photo, applied first. */
+  retouch: RetouchSettings | null;
   /** A seasonal color look, applied before upscaling. */
   look: LookSettings | null;
   upscale: UpscaleSettings | null;
@@ -234,7 +259,7 @@ export type ConvertReport = {
 
 export type UiError = { code: string; message: string; detail: string };
 
-export type Stage = "reading" | "decoding" | "grading" | "upscaling" | "encoding" | "verifying" | "writing";
+export type Stage = "reading" | "decoding" | "retouching" | "grading" | "upscaling" | "encoding" | "verifying" | "writing";
 
 export type ItemState =
   | { state: "running"; stage: Stage; progress: number }
@@ -303,15 +328,21 @@ export const ipc = {
     return urls;
   },
   /** Queues a batch and returns its id at once; progress arrives through the listeners below. */
-  startBatch: (paths: string[], settings: ConvertSettings, output: OutputSettings) =>
-    invoke<number>("start_batch", { paths, settings, output }),
+  /** `subjects` names the people to retouch in some files; the others are detected. */
+  startBatch: (paths: string[], settings: ConvertSettings, output: OutputSettings, subjects?: Record<string, Subject[]>) =>
+    invoke<number>("start_batch", { paths, settings, output, subjects: subjects ?? null }),
   pauseBatch: (id: number) => invoke<void>("pause_batch", { id }),
   resumeBatch: (id: number) => invoke<void>("resume_batch", { id }),
   /** Cancels the whole batch, or only `paths` in it. */
   cancelBatch: (id: number, paths?: string[]) => invoke<void>("cancel_batch", { id, paths: paths ?? null }),
   openView: (path: string, space: DisplaySpace) => invoke<ViewInfo>("open_view", { path, space }),
-  openResultView: (path: string, settings: ConvertSettings, space: DisplaySpace) =>
-    invoke<ResultView>("open_result_view", { path, settings, space }),
+  openResultView: (path: string, settings: ConvertSettings, space: DisplaySpace, subjects?: Subject[] | null) =>
+    invoke<ResultView>("open_result_view", { path, settings, subjects: subjects ?? null, space }),
+  /** The faces in a file, largest first. */
+  detectFaces: (path: string) => invoke<Subject[]>("detect_faces", { path }),
+  /** A preview of retouching on an open view; `full` works at full resolution (slower). */
+  openRetouchView: (base: number, retouch: RetouchSettings, subjects: Subject[], color: boolean, full: boolean, space: DisplaySpace) =>
+    invoke<ViewInfo>("open_retouch_view", { base, retouch, subjects, color, full, space }),
   /** Width and height (u32 LE each), then raw RGBA. */
   /** Every look's controls: LOOKS in order, then Custom. */
   lookRecipes: () => invoke<Recipe[]>("look_recipes"),

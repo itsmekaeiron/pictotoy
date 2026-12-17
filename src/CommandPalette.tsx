@@ -10,6 +10,7 @@ import { isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } fr
 import type { ConvertSettings, UpscaleSettings } from "./ipc";
 import { viewerControls } from "./viewer/controls";
 import { useInspectorTab } from "./inspector";
+import { RETOUCH_STYLES } from "./Retouch";
 
 export type Command = {
   id: string;
@@ -101,6 +102,7 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
     const tabs = useInspectorTab.getState();
     if (tabs.tab !== "convert") add("View", "tab-convert", "Show conversion settings", () => tabs.setTab("convert"), { keywords: "format quality size upscale output tab" });
     if (tabs.tab !== "look") add("View", "tab-look", "Show looks and adjustments", () => tabs.setTab("look"), { keywords: "filter color grade edit adjust tab" });
+    if (tabs.tab !== "retouch") add("View", "tab-retouch", "Show skin retouch", () => tabs.setTab("retouch"), { keywords: "face skin portrait people smooth beauty tab" });
     if (tabs.tab !== "details") add("View", "tab-details", "Show image details", () => tabs.setTab("details"), { keywords: "info warnings metadata tab" });
     if (s.items.length > 1) {
       add("View", "next", "Next image", () => s.selectAdjacent(1), { shortcut: "↓" });
@@ -138,6 +140,13 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
       });
     add("Settings", "verify", settings.verify ? "Don't verify output" : "Verify output after saving", () => set({ verify: !settings.verify }));
     if (settings.look) add("Looks", "look-off", "Remove the look", () => set({ look: null }), { keywords: "filter color grade none original season" });
+    if (settings.retouch) add("Retouch", "retouch-off", "Turn off skin retouch", () => set({ retouch: null }), { keywords: "face skin portrait" });
+    for (const st of RETOUCH_STYLES) {
+      add("Retouch", `retouch-${st.id}`, `Retouch skin: ${st.label}`, () => {
+        set({ retouch: st.settings });
+        useInspectorTab.getState().setTab("retouch");
+      }, { keywords: `face skin portrait smooth glow glass beauty people ${st.hint}` });
+    }
     for (const l of LOOKS) {
       if (settings.look?.id === l.id) continue;
       const season = SEASONS.find((x) => x.id === l.season)!;

@@ -13,6 +13,7 @@ import {
   type ItemEvent,
   type OutputSettings,
   type Stage,
+  type Subject,
   type UiError,
   type Warning,
 } from "./ipc";
@@ -47,9 +48,26 @@ export type QueueItem = {
   batchId?: number;
   /** Part of the current (or last) run, for the overall progress and summary. */
   inRun?: boolean;
-  /** The settings (as JSON) of the run that produced `report`. */
+  /** The settings (as JSON, with the people retouched) of the run that produced `report`. */
   convertedWith?: string;
+  /** The faces found in the photo, each chosen for retouching or not; undefined until detected. */
+  people?: Person[];
+  /** Faces are being looked for. */
+  detecting?: boolean;
 };
+
+export type Person = { subject: Subject; on: boolean; /** Drawn by the user rather than detected. */ drawn?: boolean };
+
+/** The people to retouch in an item, or null when its faces aren't known yet (they're then detected). */
+export function chosenSubjects(item: QueueItem): Subject[] | null {
+  return item.people ? item.people.filter((p) => p.on).map((p) => p.subject) : null;
+}
+
+/** What a conversion of `item` with `settings` depends on, as a comparable string. */
+export function runKey(settings: ConvertSettings, item: QueueItem) {
+  const subjects = settings.retouch ? chosenSubjects(item) : null;
+  return JSON.stringify(subjects ? { ...settings, subjects } : settings);
+}
 
 type Snapshot = { items: QueueItem[]; selectedId: string | null };
 
@@ -101,6 +119,13 @@ type WorkspaceStore = {
   setFormat: (format: FormatId) => void;
   updateSettings: (patch: Partial<ConvertSettings>) => void;
   updateOutput: (patch: Partial<OutputSettings>) => void;
+  /** Look for faces in an item (once; later calls do nothing). */
+  detectFaces: (id: string) => Promise<void>;
+  /** Choose (or leave out) one person, or everyone with `index` null. */
+  choosePerson: (id: string, index: number | null, on: boolean) => void;
+  /** Add a face the detector missed. */
+  addPerson: (id: string, subject: Subject) => void;
+  removePerson: (id: string, index: number) => void;
   /** Convert pending items; with `again`, also re-convert finished ones. During a run, adds only new items. */
   convert: (again?: boolean) => Promise<void>;
   retry: (ids: string[]) => Promise<void>;
@@ -224,7 +249,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     if (targets.length === 0) return;
     const ids = new Set(targets.map((t) => t.id));
     const fresh = get().batchIds.length === 0;
-    const convertedWith = JSON.stringify(get().settings);
+    const settingsNow = get().settings;
     set((state) => ({
       items: state.items.map((item) =>
         ids.has(item.id)
@@ -236,7 +261,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
               report: undefined,
               error: undefined,
               inRun: true,
-              convertedWith,
+              convertedWith: runKey(settingsNow, item),
             }
           : fresh
             ? { ...item, inRun: false }
@@ -245,10 +270,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     }));
     const { settings, output, paused } = get();
     try {
+      // The people chosen in each photo; photos never looked at get their faces detected.
+      const subjects: Record<string, Subject[]> = {};
+      if (settings.retouch) {
+        for (const t of get().items.filter((i) => ids.has(i.id))) {
+          const chosen = chosenSubjects(t);
+          if (chosen) subjects[t.path] = chosen;
+        }
+      }
       const batchId = await ipc.startBatch(
         targets.map((t) => t.path),
         settings,
         output,
+        subjects,
       );
       set((state) => ({
         batchIds: [...state.batchIds, batchId],
@@ -287,6 +321,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       stripGps: true,
       background: [255, 255, 255],
       verify: true,
+      retouch: null,
       look: null,
       upscale: null,
       maxEdge: null,
@@ -429,6 +464,39 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       await Promise.all([worker(), worker(), worker()]);
       await replan();
     },
+
+    detectFaces: async (id) => {
+      const item = get().items.find((i) => i.id === id);
+      if (!item || item.people || item.detecting || !item.inspection) return;
+      const patch = (p: Partial<QueueItem>) =>
+        set((state) => ({ items: state.items.map((i) => (i.id === id ? { ...i, ...p } : i)) }));
+      patch({ detecting: true });
+      try {
+        // Numbered left to right, as people read a group photo.
+        const faces = (await ipc.detectFaces(item.path)).sort((a, b) => a.x + a.width / 2 - (b.x + b.width / 2));
+        const drawn = get().items.find((i) => i.id === id)?.people ?? [];
+        patch({ detecting: false, people: [...faces.map((subject) => ({ subject, on: true })), ...drawn] });
+      } catch {
+        patch({ detecting: false, people: get().items.find((i) => i.id === id)?.people ?? [] });
+      }
+    },
+
+    choosePerson: (id, index, on) =>
+      set((state) => ({
+        items: state.items.map((i) =>
+          i.id === id && i.people ? { ...i, people: i.people.map((p, n) => (index === null || n === index ? { ...p, on } : p)) } : i,
+        ),
+      })),
+
+    addPerson: (id, subject) =>
+      set((state) => ({
+        items: state.items.map((i) => (i.id === id ? { ...i, people: [...(i.people ?? []), { subject, on: true, drawn: true }] } : i)),
+      })),
+
+    removePerson: (id, index) =>
+      set((state) => ({
+        items: state.items.map((i) => (i.id === id && i.people ? { ...i, people: i.people.filter((_, n) => n !== index) } : i)),
+      })),
 
     removeItem: (id) => {
       const item = get().items.find((queued) => queued.id === id);

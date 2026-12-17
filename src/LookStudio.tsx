@@ -285,7 +285,7 @@ function Browse({
 }
 
 /** Wrapping radio chips. Arrow keys move the choice. */
-function ChipGroup<T extends string>({
+export function ChipGroup<T extends string>({
   label,
   options,
   value,
@@ -456,7 +456,7 @@ function Group({ title, open, changed, count, children }: { title: string; open?
 }
 
 /** One slider: label, value, a mark at the look's own value, and reset (button or double-click). */
-function Control({
+export function Control({
   label,
   value,
   base,

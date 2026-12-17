@@ -57,6 +57,7 @@ libwebp-sys = "0.9.6"
 arboard = "3.7.0"
 # The optional update check, through the OS's own TLS (SChannel, Security.framework, OpenSSL).
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default", "json"] }
+tract-onnx = "0.23.11"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

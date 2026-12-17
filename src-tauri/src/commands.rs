@@ -172,18 +172,24 @@ fn weight(inspection: Option<&Inspection>, s: &ConvertSettings) -> u64 {
 /// Queue `paths` for conversion and return at once. Progress arrives as `batch://item` events and
 /// the end as `batch://finished`.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri passes each argument and state separately.
 pub fn start_batch(
     app: AppHandle,
     paths: Vec<PathBuf>,
     settings: ConvertSettings,
     output: OutputSettings,
+    subjects: Option<std::collections::HashMap<PathBuf, Vec<crate::faces::Subject>>>,
     scheduler: State<'_, Arc<Scheduler>>,
     batches: State<'_, Batches>,
     cache: State<'_, Inspections>,
 ) -> BatchId {
     let items = {
         let cache = cache.0.lock().unwrap_or_else(|e| e.into_inner());
-        paths.into_iter().map(|path| JobItem { weight: weight(cache.get(&path), &settings), path }).collect()
+        let mut subjects = subjects.unwrap_or_default();
+        paths
+            .into_iter()
+            .map(|path| JobItem { weight: weight(cache.get(&path), &settings), subjects: subjects.remove(&path), path })
+            .collect()
     };
     let registry = batches.inner().clone();
     // The batch registers itself before its first event can arrive, under the same lock.
@@ -242,11 +248,34 @@ pub async fn open_view(path: PathBuf, space: DisplaySpace, views: State<'_, Arc<
 pub async fn open_result_view(
     path: PathBuf,
     settings: ConvertSettings,
+    subjects: Option<Vec<crate::faces::Subject>>,
     space: DisplaySpace,
     views: State<'_, Arc<Views>>,
 ) -> Result<ResultView> {
     let views = views.inner().clone();
-    blocking(move || views.open_result(&path, &settings, space)).await
+    blocking(move || views.open_result(&path, &settings, subjects.as_deref(), space)).await
+}
+
+/// The faces in a file, largest first (cached per file version).
+#[tauri::command]
+pub async fn detect_faces(path: PathBuf) -> Result<Vec<crate::faces::Subject>> {
+    blocking(move || crate::faces::detect_file(&path)).await
+}
+
+/// A preview of skin retouching on an open view. `full` retouches at full resolution;
+/// otherwise at a level where faces are small, which is quick, for while sliders move.
+#[tauri::command]
+pub async fn open_retouch_view(
+    base: u64,
+    retouch: crate::retouch::RetouchSettings,
+    subjects: Vec<crate::faces::Subject>,
+    color: bool,
+    full: bool,
+    space: DisplaySpace,
+    views: State<'_, Arc<Views>>,
+) -> Result<ViewInfo> {
+    let views = views.inner().clone();
+    blocking(move || views.open_retouch(base, &retouch, &subjects, color, full, space)).await
 }
 
 /// One tile of a view: width and height (u32 LE each), then raw RGBA. Off the main thread:

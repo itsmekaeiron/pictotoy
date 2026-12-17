@@ -20,7 +20,9 @@ use crate::{
     codecs::{self, Decoded, SourceInfo},
     color,
     error::{Error, Result},
+    faces::{self, Subject},
     looks::{self, LookSettings},
+    retouch::{self, RetouchSettings},
     metadata::{self, Metadata, MetadataSummary},
     registry::{self, FormatId},
     upscale::{self, UpscaleSettings},
@@ -39,7 +41,10 @@ pub struct ConvertSettings {
     /// Background for formats without alpha (JPEG), sRGB 8-bit.
     pub background: [u8; 3],
     pub verify: bool,
-    /// A seasonal color look, applied first. `None` keeps the colors.
+    /// Skin retouching for the people in the photo, applied first. `None` leaves skin alone.
+    #[serde(default)]
+    pub retouch: Option<RetouchSettings>,
+    /// A seasonal color look, applied after retouching. `None` keeps the colors.
     #[serde(default)]
     pub look: Option<LookSettings>,
     /// Upscale before saving. `None` keeps the source's size.
@@ -352,6 +357,15 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
         ));
     }
 
+    if s.retouch.is_some_and(|r| !r.is_neutral()) {
+        w.push(if !looks::supported(info.cicp) {
+            warn("retouchHdr", Severity::Warn, "Skin retouching isn't applied to HDR (PQ/HLG) images yet.", None)
+        } else if info.animated {
+            warn("retouchAnimated", Severity::Warn, "Skin retouching isn't applied to animations.", None)
+        } else {
+            warn("retouch", Severity::Info, "Skin retouching: faces are smoothed and evened on purpose.", None)
+        });
+    }
     if let Some(look) = s.look.filter(|l| l.strength > 0) {
         w.push(if looks::supported(info.cicp) {
             warn(
@@ -1015,6 +1029,8 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
 pub enum Stage {
     Reading,
     Decoding,
+    /// Finding faces and retouching skin.
+    Retouching,
     /// Applying a look.
     Grading,
     Upscaling,
@@ -1030,6 +1046,7 @@ impl Stage {
         match (self, upscaling) {
             (Stage::Reading, _) => 0.02,
             (Stage::Decoding, _) => 0.1,
+            (Stage::Retouching, _) => 0.11,
             (Stage::Grading, _) => 0.12,
             (Stage::Upscaling, _) => 0.15,
             (Stage::Encoding, false) => 0.3,
@@ -1045,7 +1062,8 @@ impl Stage {
     pub fn progress_at(self, fraction: f32, upscaling: bool) -> f32 {
         let next = match self {
             Stage::Reading => Stage::Decoding,
-            Stage::Decoding => Stage::Grading,
+            Stage::Decoding => Stage::Retouching,
+            Stage::Retouching => Stage::Grading,
             Stage::Grading => Stage::Upscaling,
             Stage::Upscaling => Stage::Encoding,
             Stage::Encoding => Stage::Verifying,
@@ -1065,12 +1083,32 @@ pub struct Context<'a> {
     pub claimed: &'a Mutex<HashSet<PathBuf>>,
 }
 
-pub fn convert(source: &Path, s: &ConvertSettings, o: &OutputSettings) -> Result<ConvertReport> {
-    let claimed = Mutex::default();
-    convert_in(source, s, o, &Context { checkpoint: &|_, _| Ok(()), claimed: &claimed })
+/// Retouch skin as the settings ask: the given people, or every face found.
+pub fn retouched(decoded: Decoded, s: &ConvertSettings, subjects: Option<&[Subject]>, starting: &dyn Fn() -> Result<()>) -> Result<Decoded> {
+    let Some(r) = s.retouch.filter(|r| !r.is_neutral()) else { return Ok(decoded) };
+    if !looks::supported(decoded.info.cicp) || !decoded.frames.is_empty() {
+        return Ok(decoded);
+    }
+    starting()?;
+    let found;
+    let people = match subjects {
+        Some(p) => p,
+        None => {
+            found = faces::detect(&decoded.image)?;
+            &found[..]
+        }
+    };
+    retouch::apply(decoded, &r, people)
 }
 
-pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &Context) -> Result<ConvertReport> {
+pub fn convert(source: &Path, s: &ConvertSettings, o: &OutputSettings) -> Result<ConvertReport> {
+    let claimed = Mutex::default();
+    convert_in(source, s, o, &Context { checkpoint: &|_, _| Ok(()), claimed: &claimed }, None)
+}
+
+/// Convert one file. `subjects` are the people to retouch (when retouching is on); `None`
+/// finds every face.
+pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &Context, subjects: Option<&[Subject]>) -> Result<ConvertReport> {
     let started = Instant::now();
     (cx.checkpoint)(Stage::Reading, 0.0)?;
     let (file, _) = codecs::split_page(source);
@@ -1107,6 +1145,7 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
         });
     };
     let finish = || -> Result<(Vec<u8>, Option<VerifyReport>)> {
+        let decoded = retouched(decoded, s, subjects, &|| (cx.checkpoint)(Stage::Retouching, 0.0))?;
         let decoded = match s.look.filter(|l| l.strength > 0) {
             Some(look) => {
                 (cx.checkpoint)(Stage::Grading, 0.0)?;

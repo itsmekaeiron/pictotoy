@@ -3,6 +3,7 @@ pub mod codecs;
 pub mod color;
 pub mod commands;
 pub mod error;
+pub mod faces;
 pub mod jobs;
 pub mod looks;
 pub mod metadata;
@@ -10,6 +11,7 @@ pub mod pipeline;
 pub mod preview;
 pub mod registry;
 pub mod resize;
+pub mod retouch;
 pub mod update;
 pub mod upscale;
 pub mod viewer;
@@ -49,6 +51,8 @@ pub fn run() {
             commands::cancel_batch,
             commands::open_view,
             commands::open_result_view,
+            commands::detect_faces,
+            commands::open_retouch_view,
             commands::view_tile,
             commands::upscaler_status,
             commands::paste_clipboard,

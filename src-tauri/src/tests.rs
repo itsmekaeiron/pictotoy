@@ -132,6 +132,7 @@ fn settings(format: FormatId, lossless: bool) -> ConvertSettings {
         verify: true,
         upscale: None,
         max_edge: None,
+        retouch: None,
         look: None,
     }
 }
@@ -551,7 +552,7 @@ mod batch {
     }
 
     fn jobs(paths: &[PathBuf]) -> Vec<JobItem> {
-        paths.iter().map(|p| JobItem { path: p.clone(), weight: 1 }).collect()
+        paths.iter().map(|p| JobItem { path: p.clone(), weight: 1, subjects: None }).collect()
     }
 
     fn out(dir: &Path, conflict: Conflict) -> OutputSettings {
@@ -718,7 +719,7 @@ mod batch {
             .collect();
         let r = run();
         // Four slots, but every item weighs more than the whole budget.
-        let items = paths.iter().map(|p| JobItem { path: p.clone(), weight: 10 }).collect();
+        let items = paths.iter().map(|p| JobItem { path: p.clone(), weight: 10, subjects: None }).collect();
         Scheduler::new(4, 5)
             .start(items, settings(FormatId::Png, true), out(dir.path(), Conflict::Rename), r.emit())
             .wait();

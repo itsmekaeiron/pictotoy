@@ -36,6 +36,10 @@ To update, run the newer installer; it upgrades the app in place.
   Sumi-e ink painting in winter, shown live on your photo. Each look opens up into the controls
   it is made of (light, color, toning and selective color), so you can adjust any part of it
   or build your own. See [Seasonal looks](#seasonal-looks).
+- **Skin retouch.** Finds the faces in a photo and retouches only their skin: smoothing that
+  keeps pores, even tone, brightening, warmth and a soft "glass skin" glow. Choose who gets
+  retouched, or draw a box around a face it missed. Eyes, brows, lips and hair stay sharp. See
+  [Skin retouch](#skin-retouch).
 - **AI upscaling.** 2×, 3× or 4× with Real-ESRGAN (photo and illustration models) and an
   adjustable denoise, or Lanczos3 without a GPU. See [How upscaling works](#how-upscaling-works).
 - **Batches.** Convert whole folders in parallel, with pause, resume, cancel, retry and undo.
@@ -63,7 +67,8 @@ own.
 During setup, the Windows installer downloads Microsoft's WebView2 runtime only if the system
 lacks it. Windows 11 and up-to-date Windows 10 already include it.
 
-Presets and settings are stored on this computer only.
+Presets and settings are stored on this computer only. Face detection for skin retouch runs on
+this computer, with a model built into the app; faces are never sent anywhere or saved.
 
 ## Keyboard and commands
 
@@ -94,8 +99,8 @@ Presets and settings are stored on this computer only.
 
 A preset holds every conversion setting: format, compression, size limit, upscaling, metadata
 and verify. The inspector shows which preset the current settings match, or "Custom settings".
-The inspector has three tabs: **Convert** (preset, format, size, upscaling, metadata, where to
-save), **Look**, and **Details** (the selected image and what converting it changes; a badge
+The inspector has four tabs: **Convert** (preset, format, size, upscaling, metadata, where to
+save), **Look**, **Retouch**, and **Details** (the selected image and what converting it changes; a badge
 counts its warnings).
 
 | Preset | Settings |
@@ -243,6 +248,50 @@ How a look is applied ([looks.rs](src-tauri/src/looks.rs)):
 - **Grades, not LUTs.** Each look is a small set of parameters written for Pictotoy, with no
   third-party presets or lookup tables.
 
+## Skin retouch
+
+Open the **Retouch** tab and turn on **Retouch skin**. Pictotoy finds the faces in the selected
+photo and numbers them left to right, both in the panel and on the photo. Click a face (in the
+panel or on the photo) to include it or leave it out; **All** and **None** choose everyone or
+no one. If a face wasn't found (a profile, or one partly hidden), click **Add a face** and drag
+a box around it. Each photo remembers its own choice. In a batch, photos you haven't looked at
+have every face found retouched.
+
+Pick a style, then fine-tune it:
+
+| Style | Character |
+| --- | --- |
+| Natural | Clears blemishes and evens tone; skin texture stays |
+| Soft | Smoother and a little brighter, still with pores |
+| Glass skin | Clear, even and dewy, with a soft glow on the high points |
+
+- **Smooth skin** softens blemishes, bumps and uneven texture.
+- **Keep texture** sets how much of the finest texture (pores) stays under the smoothing, so
+  skin still looks like skin.
+- **Even tone** evens out redness, blotches and dark patches.
+- **Brighten** lifts and clears the skin, more in the midtones than in the highlights.
+- **Glow** adds a soft, dewy sheen on the cheeks, nose and forehead.
+- **Warmth** makes skin cooler (pinker) or warmer (more golden).
+
+The photo updates as you drag: first at a reduced size, then at full resolution once you stop.
+Retouching is applied before the look, so the two combine. Space compares with the original.
+
+How it works ([faces.rs](src-tauri/src/faces.rs), [retouch.rs](src-tauri/src/retouch.rs)):
+
+- **Finding faces.** The [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+  face detector (MIT) runs on the CPU through [tract](https://github.com/sonos/tract), over the
+  whole photo and then over overlapping tiles so small faces in group photos are found too.
+  It also finds the eyes, nose tip and mouth corners.
+- **Finding skin.** Each face's own skin color is measured on its cheeks and nose, and only
+  similar colors within the face and neck are retouched. Eyes, brows and lips are cut out
+  using the face's landmarks, and the edges follow the photo's own edges, so hair and
+  background stay untouched.
+- **Natural results.** Smoothing works on the middle-sized detail where blemishes are and
+  leaves the finest texture alone. Every size is measured against the face's width, so a small
+  face in a group photo and a full-frame portrait get the same look.
+- **Quality.** Bit depth, alpha and color profile are kept, as with looks. HDR (PQ/HLG) and
+  animated images aren't retouched yet; the planner says so.
+
 ## Known limitations
 
 - **Platforms.** Windows only for now. macOS and Linux packaging is configured but untested:
@@ -250,7 +299,8 @@ How a look is applied ([looks.rs](src-tauri/src/looks.rs)):
   ImageIO decode path hasn't been compiled on a Mac yet.
 - **Updates** are found, not installed: the download link opens the release page.
 - **HDR.** PQ/HLG images are shown without tone mapping (the caption says so) and can be
-  converted to AVIF only. Seasonal looks aren't applied to them yet; the planner says so.
+  converted to AVIF only. Seasonal looks and skin retouch aren't applied to them yet; the
+  planner says so.
 - **Formats:**
   - HEIC can't be written (see above). JPEG XR is read on Windows only.
   - TIFF output keeps ICC and XMP but not EXIF. The planner says so and suggests PNG.
@@ -469,6 +519,7 @@ yet, and their native libraries aren't bundled yet.
 - the npm packages bundled into the UI;
 - the vcpkg libraries and PDFium, from their own copyright files;
 - the upscaler, ncnn and the models;
+- the YuNet face detection model;
 - the Visual C++ runtime.
 
 It writes `src-tauri/licenses/THIRD_PARTY_NOTICES.txt` and `src/generated/licenses.json` (the

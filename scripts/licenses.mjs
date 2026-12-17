@@ -172,6 +172,17 @@ components.push({
   texts: [read(join(pdfium, "LICENSE")), ...readdirSync(join(pdfium, "licenses")).sort().map((f) => `--- ${f} ---\n${read(join(pdfium, "licenses", f))}`)],
 });
 
+// ---- The face detector model, built into the app (run on the CPU by tract, a Rust crate above).
+components.push({
+  name: "YuNet face detection model (face_detection_yunet_2023mar)",
+  version: "2023mar",
+  license: "MIT",
+  kind: "Model",
+  url: "https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet",
+  note: "Finds faces for skin retouching; runs on this computer.",
+  texts: [read(join(tauriDir, "models", "YUNET_LICENSE.txt"))],
+});
+
 // ---- The AI upscaler (a separate program) and its models.
 components.push(
   {

@@ -765,7 +765,7 @@ const CUSTOM: Grade = Grade {
 
 // ---- OKLab (Björn Ottosson), from and to linear BT.709 / sRGB primaries.
 
-fn to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
+pub(crate) fn to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
     let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
     let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
     let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
@@ -776,7 +776,7 @@ fn to_oklab([r, g, b]: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
+pub(crate) fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
     let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
     let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
     let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
@@ -788,11 +788,11 @@ fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-fn luminance([r, g, b]: [f32; 3]) -> f32 {
+pub(crate) fn luminance([r, g, b]: [f32; 3]) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -944,7 +944,7 @@ fn fit_gamut(rgb: [f32; 3]) -> [f32; 3] {
 
 /// Pull a linear color inside [0, 1] along the line to the gray `y` (the white point is gray in
 /// every RGB space, so this line is the same in any of them).
-fn fit_toward(rgb: [f32; 3], y: f32) -> [f32; 3] {
+pub(crate) fn fit_toward(rgb: [f32; 3], y: f32) -> [f32; 3] {
     let lo = rgb[0].min(rgb[1]).min(rgb[2]);
     let hi = rgb[0].max(rgb[1]).max(rgb[2]);
     let mut t = 1.0f32;
@@ -964,7 +964,7 @@ fn srgb_decode(v: f32) -> f32 {
 }
 
 /// How a buffer's values relate to linear BT.709 light.
-enum Space {
+pub(crate) enum Space {
     /// Untagged or sRGB integer data: the sRGB curve.
     Srgb,
     /// Float data without a profile: already linear BT.709.
@@ -996,11 +996,7 @@ pub fn apply(mut decoded: Decoded, look: &LookSettings) -> Result<Decoded> {
 /// for float data). Returns the same layout and depth.
 pub fn apply_image(img: &DynamicImage, profile: Option<&[u8]>, look: &LookSettings) -> Result<DynamicImage> {
     let float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
-    let space = match profile {
-        Some(icc) => Space::Icc(Profile::new_icc(icc).map_err(|e| Error::Color(e.to_string()))?),
-        None if float => Space::Linear,
-        None => Space::Srgb,
-    };
+    let space = Space::of(img, profile)?;
     let color = img.color().has_color();
     let (w, h) = (img.width(), img.height());
     let mut px: Vec<[f32; 4]> = img.to_rgba32f().pixels().map(|p| p.0).collect();
@@ -1008,7 +1004,22 @@ pub fn apply_image(img: &DynamicImage, profile: Option<&[u8]>, look: &LookSettin
     Ok(rebuild(img, w, h, &px))
 }
 
-fn grade_pixels(px: &mut [[f32; 4]], space: &Space, grade: &Grade, strength: f32, color: bool, bounded: bool) -> Result<()> {
+impl Space {
+    /// How `img`'s values relate to linear light, given its profile (`None` = sRGB, or linear
+    /// for float data).
+    pub(crate) fn of(img: &DynamicImage, profile: Option<&[u8]>) -> Result<Space> {
+        let float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
+        Ok(match profile {
+            Some(icc) => Space::Icc(Profile::new_icc(icc).map_err(|e| Error::Color(e.to_string()))?),
+            None if float => Space::Linear,
+            None => Space::Srgb,
+        })
+    }
+}
+
+/// Run `edit` on `px` in linear BT.709 light, converting from and back to `space`. With
+/// `bounded` (integer output), colors pushed outside the gamut are fitted, keeping hue.
+pub(crate) fn in_linear(px: &mut [[f32; 4]], space: &Space, bounded: bool, edit: impl FnOnce(&mut [[f32; 4]])) -> Result<()> {
     let linear709 = match space {
         Space::Icc(_) => Some(color::linear_709_profile()?),
         _ => None,
@@ -1022,21 +1033,18 @@ fn grade_pixels(px: &mut [[f32; 4]], space: &Space, grade: &Grade, strength: f32
         Space::Linear => {}
         Space::Icc(profile) => color::transform_rgba_f32(px, profile, linear709.as_ref().unwrap())?,
     }
-    let gains = grade.gains();
+    edit(px);
     let srgb = matches!(space, Space::Srgb);
     px.par_iter_mut().for_each(|p| {
-        let src = [p[0], p[1], p[2]];
-        let graded = grade.apply(src, gains, color);
-        let mut out = [0.0; 3];
-        for i in 0..3 {
-            let v = src[i] + (graded[i] - src[i]) * strength;
-            out[i] = if v.is_finite() { v } else { src[i] };
+        for v in &mut p[..3] {
+            if !v.is_finite() {
+                *v = 0.0;
+            }
         }
-        // Integer sRGB data can't hold out-of-gamut colors: fit them, keeping hue.
         if srgb && bounded {
-            out = fit_gamut(out);
+            let fit = fit_gamut([p[0], p[1], p[2]]);
+            p[..3].copy_from_slice(&fit);
         }
-        p[..3].copy_from_slice(&out);
     });
     match space {
         Space::Srgb => px.par_iter_mut().for_each(|p| {
@@ -1055,6 +1063,20 @@ fn grade_pixels(px: &mut [[f32; 4]], space: &Space, grade: &Grade, strength: f32
         }
     }
     Ok(())
+}
+
+fn grade_pixels(px: &mut [[f32; 4]], space: &Space, grade: &Grade, strength: f32, color: bool, bounded: bool) -> Result<()> {
+    let gains = grade.gains();
+    in_linear(px, space, bounded, |px| {
+        px.par_iter_mut().for_each(|p| {
+            let src = [p[0], p[1], p[2]];
+            let graded = grade.apply(src, gains, color);
+            for i in 0..3 {
+                let v = src[i] + (graded[i] - src[i]) * strength;
+                p[i] = if v.is_finite() { v } else { src[i] };
+            }
+        });
+    })
 }
 
 /// Bring colors outside a profile's gamut (encoded values outside [0, 1]) back inside: each is
@@ -1103,22 +1125,22 @@ fn fit_into_profile(px: &mut [[f32; 4]], profile: &Profile, linear709: &Profile)
 }
 
 /// Linear Display P3 → linear BT.709, and back (D65).
-const P3_TO_709: [[f32; 3]; 3] = [
+pub(crate) const P3_TO_709: [[f32; 3]; 3] = [
     [1.224_940_1, -0.224_940_4, 0.0],
     [-0.042_056_955, 1.042_057_1, 0.0],
     [-0.019_637_555, -0.078_636_05, 1.098_273_5],
 ];
-const BT709_TO_P3: [[f32; 3]; 3] = [
+pub(crate) const BT709_TO_P3: [[f32; 3]; 3] = [
     [0.822_462_1, 0.177_538, 0.0],
     [0.033_194_2, 0.966_805_8, 0.0],
     [0.017_082_67, 0.072_397_4, 0.910_519_9],
 ];
 
-fn mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
 }
 
-fn srgb_lut() -> &'static [f32; 256] {
+pub(crate) fn srgb_lut() -> &'static [f32; 256] {
     static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
     LUT.get_or_init(|| std::array::from_fn(|i| srgb_decode(i as f32 / 255.0)))
 }
@@ -1170,7 +1192,7 @@ fn dither(x: u32, y: u32, c: u32) -> f32 {
     hash(seed) + hash(seed ^ 0x68e3_1da4) - 1.0
 }
 
-fn q8(v: f32, x: u32, y: u32, c: u32) -> u8 {
+pub(crate) fn q8(v: f32, x: u32, y: u32, c: u32) -> u8 {
     (v * 255.0 + 0.5 * dither(x, y, c)).round().clamp(0.0, 255.0) as u8
 }
 
@@ -1179,7 +1201,7 @@ fn q16(v: f32) -> u16 {
 }
 
 /// Build an image of the original's layout from graded RGBA (alpha passes through untouched).
-fn rebuild(original: &DynamicImage, w: u32, h: u32, px: &[[f32; 4]]) -> DynamicImage {
+pub(crate) fn rebuild(original: &DynamicImage, w: u32, h: u32, px: &[[f32; 4]]) -> DynamicImage {
     let at = |x: u32, y: u32| px[(y * w + x) as usize];
     let gray = |p: [f32; 4]| luminance([p[0], p[1], p[2]]);
     match original {

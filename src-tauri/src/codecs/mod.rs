@@ -198,7 +198,7 @@ struct Slot {
 
 static SHARED: std::sync::Mutex<(u64, Vec<Slot>)> = std::sync::Mutex::new((0, Vec::new()));
 
-fn shared_key(path: &Path) -> String {
+pub(crate) fn shared_key(path: &Path) -> String {
     let (file, _) = split_page(path);
     let meta = std::fs::metadata(&file).ok();
     format!("{}|{:?}|{:?}", path.display(), meta.as_ref().and_then(|m| m.modified().ok()), meta.map(|m| m.len()))

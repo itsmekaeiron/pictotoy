@@ -24,6 +24,7 @@ import {
   Palette,
   Pause,
   Play,
+  ScanFace,
   RotateCcw,
   SlidersHorizontal,
   Square,
@@ -52,10 +53,11 @@ import { AboutDialog } from "./AboutDialog";
 import { Segmented, Toggle } from "./controls";
 import { useInspectorTab, type InspectorTab } from "./inspector";
 import { LookPanel, lookLabel } from "./LookStudio";
+import { FaceOverlay, RetouchPanel, retouchLabel } from "./Retouch";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { springs, useSpring } from "./motion";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
-import { isActive, isPending, isRunnable, pageOf, useWorkspaceStore, type QueueItem } from "./store";
+import { chosenSubjects, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
 import { viewerControls } from "./viewer/controls";
 import { displaySpace } from "./viewer/tiles";
@@ -280,6 +282,7 @@ function ProgressBar({ value, label, muted }: { value: number; label: string; mu
 }
 
 const STAGE_LABEL: Record<Stage, string> = {
+  retouching: "Retouching skin",
   reading: "Reading",
   decoding: "Decoding",
   grading: "Applying look",
@@ -559,11 +562,12 @@ function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: 
   const size = s.bytes !== null ? `about ${formatBytes(s.bytes)}` : null;
   // A look and upscaling change pixels by design; fidelity compares against the adjusted image.
   const look = settings.look && settings.look.strength > 0 ? `${lookLabel(settings.look)} look` : null;
+  const retouched = settings.retouch && (chosenSubjects(item)?.length ?? 1) > 0 ? "Skin retouched" : null;
   const upscaled = settings.upscale ? `Upscaled ${settings.upscale.factor}×` : null;
   const resized = settings.maxEdge !== null && after.view.width !== (item.inspection?.info.width ?? 0) * (settings.upscale?.factor ?? 1) ? `${after.view.width} × ${after.view.height}` : null;
-  const changed = look || upscaled || resized;
-  const vs = changed && fidelity ? `${fidelity} vs. ${upscaled ? "upscaled" : resized ? "resized" : "graded"}` : fidelity;
-  return [look, upscaled, resized, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
+  const changed = look || retouched || upscaled || resized;
+  const vs = changed && fidelity ? `${fidelity} vs. ${upscaled ? "upscaled" : resized ? "resized" : "edited"}` : fidelity;
+  return [retouched, look, upscaled, resized, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
 }
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
@@ -583,15 +587,28 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   const [after, setAfter] = useState<Loadable<AfterView>>(idle);
   const controls = viewerControls;
   const path = item?.inspection ? item.path : null;
-  const settingsKey = JSON.stringify(settings);
+  const settingsKey = item ? runKey(settings, item) : JSON.stringify(settings);
   const saved =
     item?.status === "done" && item.report?.output && item.convertedWith === settingsKey ? item.report.output : null;
+  const tab = useInspectorTab((s) => s.tab);
+  const drawing = useInspectorTab((s) => s.drawing);
+  const detectFaces = useWorkspaceStore((s) => s.detectFaces);
+  // Skin retouching, live: the chosen people (faces are found first if they aren't known yet).
+  const retouchable = !item?.warnings.some((w) => w.kind === "retouchHdr" || w.kind === "retouchAnimated");
+  const retouch = settings.retouch && retouchable ? settings.retouch : null;
+  const subjects = item ? chosenSubjects(item) : null;
+  const retouchKey = retouch && subjects && subjects.length > 0 ? JSON.stringify([retouch, subjects]) : null;
+  const [retouchedOf, setRetouched] = useState<{ base: number; view: ViewInfo } | null>(null);
+  useEffect(() => {
+    if (retouch && item?.inspection && !item.people && !item.detecting) void detectFaces(item.id);
+  }, [retouch, item?.id, item?.inspection, item?.people, item?.detecting, detectFaces]);
   const formatName = formats.find((f) => f.id === settings.format)?.name ?? settings.format.toUpperCase();
   // The look, shown live in the main view (HDR sources keep their colors, as in the conversion).
   const look = settings.look && settings.look.strength > 0 && !item?.warnings.some((w) => w.kind === "lookHdr") ? settings.look : null;
   const color = !(item?.inspection?.info.grayscale ?? false);
   const [graded, setGraded] = useState<ViewInfo | null>(null);
   const lookKey = look ? JSON.stringify(look) : null;
+  const [retouchBusy, setRetouchBusy] = useState(false);
 
   useEffect(() => {
     if (!path) {
@@ -612,13 +629,45 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   // The look, live: a view sharing the original's pixels, graded tile by tile as it's drawn, so
   // picking a look or dragging its strength shows at once.
   const baseId = before.value?.id;
+  // Retouching: first at a level where faces are small (quick, while sliders move), then at full
+  // resolution once the settings rest.
   useEffect(() => {
-    if (baseId === undefined || !look) {
+    if (baseId === undefined || !retouchKey || !retouch || !subjects) {
+      setRetouched(null);
+      setRetouchBusy(false);
+      return;
+    }
+    let cancelled = false;
+    setRetouchBusy(true);
+    const open = (full: boolean) =>
+      ipc.openRetouchView(baseId, retouch, subjects, color, full, displaySpace).then(
+        (view) => {
+          if (cancelled) return;
+          setRetouched({ base: baseId, view });
+          if (full) setRetouchBusy(false);
+        },
+        () => !cancelled && setRetouchBusy(false),
+      );
+    const quick = setTimeout(() => void open(false), 40);
+    const full = setTimeout(() => void open(true), 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(quick);
+      clearTimeout(full);
+    };
+    // retouchKey stands in for retouch and subjects.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseId, retouchKey, color]);
+  // Another photo's retouch is never shown, not even for a moment.
+  const retouched = retouchKey && retouchedOf && retouchedOf.base === baseId ? retouchedOf.view : null;
+  const lookBase = retouched?.id ?? baseId;
+  useEffect(() => {
+    if (lookBase === undefined || !look) {
       setGraded(null);
       return;
     }
     let cancelled = false;
-    ipc.openLookView(baseId, look, color, displaySpace).then(
+    ipc.openLookView(lookBase, look, color, displaySpace).then(
       (view) => !cancelled && setGraded(view),
       () => !cancelled && setGraded(null),
     );
@@ -626,8 +675,9 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseId, lookKey, color]);
-  const shown = !compare && look && graded ? graded : (before.value ?? null);
+  }, [lookBase, lookKey, color]);
+  const edited = look && graded ? graded : retouched;
+  const shown = !compare && edited ? edited : (before.value ?? null);
 
   // The right side: the saved file if it matches the current settings, otherwise the result of
   // encoding with them now (debounced, so dragging the quality slider doesn't queue encodes).
@@ -642,7 +692,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
       () => {
         const request: Promise<AfterView> = saved
           ? ipc.openView(saved, displaySpace).then((view) => ({ view, stats: null, saved: true }))
-          : ipc.openResultView(path, settings, displaySpace).then((r) => ({ ...r, saved: false }));
+          : ipc.openResultView(path, settings, displaySpace, settings.retouch && item ? chosenSubjects(item) : null).then((r) => ({ ...r, saved: false }));
         request.then(
           (value) => !cancelled && setAfter({ value, loading: false }),
           (error) => !cancelled && setAfter({ loading: false, error: toUiError(error).message }),
@@ -794,13 +844,18 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
         ) : item ? (
           <Viewer
             before={shown}
-            after={compare ? (after.loading && look && graded ? graded : (after.value?.view ?? null)) : null}
+            after={compare ? (after.loading && edited ? edited : (after.value?.view ?? null)) : null}
             compare={compare}
             fitKey={item.id}
             controls={controls}
             onZoom={(percent, fitted) => setZoom({ percent, fitted })}
             onExpired={() => setReload((r) => r + 1)}
             compareLabel={`Original on the left, ${resultLabel(after.value, item, formatName, settings)} on the right`}
+            overlay={
+              !compare && hasView && (tab === "retouch" || drawing) && item.people && info
+                ? (geo) => <FaceOverlay geo={geo} item={item} k={before.value!.width / info.width} />
+                : undefined
+            }
           >
             {(before.loading || !path) && (
               <div className="viewer-status" aria-live="polite">
@@ -808,7 +863,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
               </div>
             )}
             <AnimatePresence>
-              {!compare && look && hasView && (
+              {!compare && (look || retouchKey) && hasView && (
                 <motion.div
                   key="look-label"
                   className="compare-labels"
@@ -818,7 +873,14 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
                   transition={snappy}
                 >
                   <span className="compare-label">
-                    {lookLabel(look)} look{look.strength < 100 ? ` · ${look.strength}%` : ""} · <kbd>Space</kbd> compares with the original
+                    {retouchKey && retouchBusy && <Loader2 size={12} className="spin" aria-label="Retouching" />}
+                    {[
+                      retouchKey && retouch ? `${retouchLabel(retouch)} · ${subjects!.length} ${subjects!.length === 1 ? "person" : "people"}` : null,
+                      look ? `${lookLabel(look)} look${look.strength < 100 ? ` · ${look.strength}%` : ""}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}{" "}
+                    · <kbd>Space</kbd> compares with the original
                   </span>
                 </motion.div>
               )}
@@ -972,11 +1034,12 @@ function WarningList({ warnings, onSuggest }: { warnings: Warning[]; onSuggest: 
 const INSPECTOR_TABS: { id: InspectorTab; label: string; icon: typeof Info }[] = [
   { id: "convert", label: "Convert", icon: SlidersHorizontal },
   { id: "look", label: "Look", icon: Palette },
+  { id: "retouch", label: "Retouch", icon: ScanFace },
   { id: "details", label: "Details", icon: Info },
 ];
 
 /** The inspector's tabs. Arrow keys move between them, as in any tab list. */
-function InspectorTabs({ lookOn, issues }: { lookOn: boolean; issues: number }) {
+function InspectorTabs({ lookOn, retouchOn, issues }: { lookOn: boolean; retouchOn: boolean; issues: number }) {
   const tab = useInspectorTab((s) => s.tab);
   const setTab = useInspectorTab((s) => s.setTab);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -993,7 +1056,7 @@ function InspectorTabs({ lookOn, issues }: { lookOn: boolean; issues: number }) 
     <div className="inspector-tabs" role="tablist" aria-label="Settings" onKeyDown={onKeyDown}>
       {INSPECTOR_TABS.map(({ id, label, icon: Icon }, i) => {
         const active = id === tab;
-        const badge = id === "look" && lookOn ? "on" : id === "details" && issues > 0 ? String(issues) : null;
+        const badge = (id === "look" && lookOn) || (id === "retouch" && retouchOn) ? "on" : id === "details" && issues > 0 ? String(issues) : null;
         return (
           <button
             key={id}
@@ -1011,7 +1074,7 @@ function InspectorTabs({ lookOn, issues }: { lookOn: boolean; issues: number }) 
           >
             <Icon size={15} aria-hidden="true" />
             {label}
-            {badge === "on" && <span className="tab-dot" aria-label="(a look is on)" />}
+            {badge === "on" && <span className="tab-dot" aria-label={id === "look" ? "(a look is on)" : "(on)"} />}
             {badge && badge !== "on" && (
               <span className="tab-badge" aria-label={`(${badge} ${badge === "1" ? "issue" : "issues"})`}>
                 {badge}
@@ -1059,7 +1122,7 @@ function Inspector() {
 
   return (
     <aside className="inspector-panel" aria-label="Settings">
-      <InspectorTabs lookOn={settings.look !== null} issues={selectedIssues} />
+      <InspectorTabs lookOn={settings.look !== null} retouchOn={settings.retouch !== null} issues={selectedIssues} />
 
       <div
         className="inspector-content"
@@ -1215,6 +1278,8 @@ function Inspector() {
         )}
 
         {tab === "look" && <LookPanel />}
+
+        {tab === "retouch" && <RetouchPanel />}
 
         {tab === "details" && (
           <>

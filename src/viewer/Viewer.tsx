@@ -23,6 +23,8 @@ type Props = {
   onZoom: (percent: number, fitted: boolean) => void;
   onExpired: (view: number) => void;
   compareLabel: string;
+  /** Drawn over the image; gets the image → screen mapping (screen = offset + image * scale). */
+  overlay?: (geometry: { x: MotionValue<number>; y: MotionValue<number>; scale: MotionValue<number> }) => ReactNode;
   children?: ReactNode;
 };
 
@@ -43,7 +45,7 @@ function token(name: string) {
   return parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
 }
 
-export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExpired, compareLabel, children }: Props) {
+export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExpired, compareLabel, overlay, children }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const handleRef = useRef<HTMLDivElement>(null);
@@ -501,6 +503,7 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
           <span className="compare-knob" aria-hidden="true" />
         </div>
       )}
+      {overlay?.({ x, y, scale })}
       {children}
     </div>
   );
