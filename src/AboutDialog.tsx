@@ -2,7 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { motion } from "motion/react";
-import { Check, ChevronRight, ExternalLink, Loader2, Search, X } from "lucide-react";
+import { Check, ChevronRight, Coffee, ExternalLink, Loader2, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import appIcon from "./assets/app-icon.png";
 import { useSpring } from "./motion";
@@ -59,6 +59,11 @@ function AboutBody() {
           An offline image converter and AI upscaler. Your images are read and written on this computer and never uploaded.
         </p>
         <p className="field-hint">Free and open source under the MIT License. Copyright © 2026 Kaei.</p>
+        <button type="button" className="text-button" onClick={() => void openUrl("https://buymeacoffee.com/kaei")}>
+          <Coffee size={14} aria-hidden="true" />
+          Buy me a coffee
+          <ExternalLink size={13} aria-hidden="true" />
+        </button>
         <UpdateSection />
         <LicenseSection />
       </div>

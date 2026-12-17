@@ -4,7 +4,8 @@ An offline image converter and AI upscaler for the desktop. Convert between doze
 without losing detail, and enlarge images 2×, 3× or 4× on your own GPU. Your images never leave
 your computer: no accounts, no uploads, no telemetry.
 
-Free and open source under the [MIT License](LICENSE).
+Free and open source under the [MIT License](LICENSE). If Pictotoy is useful to you, you can
+[buy me a coffee](https://buymeacoffee.com/kaei).
 
 ## Download
 
@@ -657,6 +658,11 @@ can get their complete source code:
 When publishing a release, attach the archives from `$VCPKG_ROOT/downloads`
 (`strukturag-libheif-v*.tar.gz`, `strukturag-libde265-v*.tar.gz`, `LibRaw-LibRaw-*.tar.gz`,
 `LibRaw-LibRaw-cmake-*.tar.gz`) and a zip of the three port folders from `$VCPKG_ROOT/ports`.
+
+## Support
+
+Pictotoy is free and always will be. If it saves you time, you can support its development at
+[buymeacoffee.com/kaei](https://buymeacoffee.com/kaei). Thank you!
 
 ## License
 
