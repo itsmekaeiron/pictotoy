@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { Command, Copy, Info, Layers2, Minus, ShieldCheck, Square, X } from "lucide-react";
+import { Command, Copy, Info, Minus, ShieldCheck, Square, X } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
 import { useWorkspaceStore } from "./store";
 
@@ -41,9 +41,7 @@ export function Titlebar({ platform }: { platform: Platform }) {
     <header className="titlebar" data-platform={platform}>
       <div className="titlebar-drag" data-tauri-drag-region>
         <div className="brand-lockup" data-tauri-drag-region>
-          <div className="brand-mark" aria-hidden="true">
-            <Layers2 size={14} strokeWidth={2} />
-          </div>
+          <TotoyMark className="brand-mark" />
           <span className="brand-name" data-tauri-drag-region>Pictotoy</span>
         </div>
       </div>
@@ -117,5 +115,20 @@ function CaptionButtons() {
         <X size={16} strokeWidth={1.5} aria-hidden="true" />
       </button>
     </div>
+  );
+}
+
+/** The Totoy, Pictotoy's mark: a picture tile with a kid's bowl cut and a one-tooth grin. */
+export function TotoyMark({ className, size = 20 }: { className?: string; size?: number }) {
+  return (
+    <svg className={className} viewBox="19 26 87 87" width={size} height={size} aria-hidden="true">
+      <g transform="rotate(-8 62 66)">
+        <path d="M50 34H74A24 24 0 0 1 98 58V82A24 24 0 0 1 74 106H50A24 24 0 0 1 26 82V58A24 24 0 0 1 50 34Z" fill="#F5EEE3" stroke="#F5EEE3" strokeWidth="5" strokeLinejoin="round" />
+        <path d="M50 34H74A24 24 0 0 1 98 58V82A24 24 0 0 1 74 106H50A24 24 0 0 1 26 82V58A24 24 0 0 1 50 34Z" fill="#F26A21" />
+        <path d="M26 60V58A24 24 0 0 1 50 34H74A24 24 0 0 1 98 58V60H75L72.5 64L70 60Z" fill="#1C1A17" />
+        <path d="M44 72H80C80 82 72 89 62 89C52 89 44 82 44 72Z" fill="#1C1A17" />
+        <path d="M64 72H71V77Q71 78.5 69.5 78.5H65.5Q64 78.5 64 77Z" fill="#F5EEE3" />
+      </g>
+    </svg>
   );
 }

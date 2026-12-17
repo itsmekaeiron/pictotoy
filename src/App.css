@@ -50,14 +50,8 @@
 }
 
 .brand-mark {
-  display: grid;
-  width: var(--size-control-sm);
-  height: var(--size-control-sm);
-  place-items: center;
-  color: var(--accent-strong);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-small);
-  background: var(--surface-muted);
+  display: block;
+  flex: 0 0 auto;
 }
 
 .brand-name {
