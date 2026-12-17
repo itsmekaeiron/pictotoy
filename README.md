@@ -169,8 +169,9 @@ white balance does.
 ## Seasonal looks
 
 Turn on **Apply a seasonal look** in the inspector, pick a season, then a look. Each tile
-previews the selected photo with that look; Space compares the full image before and after.
-**Strength** blends between the original (0%) and the full look (100%).
+previews the selected photo with that look, and the main view shows the look on the full image
+as soon as you pick it, at any zoom. Press Space to compare the original with the exact
+converted result. **Strength** blends between the original (0%) and the full look (100%).
 
 | Season | Look | Meaning | Character |
 | --- | --- | --- | --- |

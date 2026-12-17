@@ -63,6 +63,7 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
   /** Divider position, 0–1 of the width. */
   const split = useMotionValue(0.5);
 
+  const standInRef = useRef<ViewInfo | null>(null);
   const live = useRef({ before, after, compare, reduced, onZoom, onExpired });
   live.current = { before, after, compare, reduced, onZoom, onExpired };
 
@@ -266,7 +267,28 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
       ctx.restore();
     };
 
+    // While a new view of the same image (another look) loads, the previous one stands in.
+    const standIn = standInRef.current;
+    if (before && standIn && standIn.id !== before.id) {
+      const left = 0;
+      const right = compare ? splitX : W;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(Math.round(left * ratio), 0, Math.round((right - left) * ratio), Math.ceil(H * ratio));
+      ctx.clip();
+      const device = S * kOf(standIn) * ratio;
+      const level = clamp(Math.floor(Math.log2(1 / device)), 0, standIn.levels - 1);
+      drawLevel(standIn, standIn.levels - 1, left, right, true, []);
+      drawLevel(standIn, level, left, right, device * 2 ** level < 1, []);
+      ctx.restore();
+    }
+    const fineBefore = fine.length;
     if (before) drawView(before, 0, compare ? splitX : W);
+    // Once the new view has everything on screen, drop the stand-in.
+    if (before && standIn && fine.length === fineBefore && coarse.every((t) => t.view !== before.id)) {
+      standInRef.current = null;
+      store.retain([before.id, after?.id].filter((id): id is number => id !== undefined));
+    }
     if (compare && after) drawView(after, splitX, W);
     if (handleRef.current) handleRef.current.style.transform = `translateX(${splitX}px)`;
 
@@ -323,8 +345,19 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dimsKey]);
 
+  // Switching between views of the same image keeps the old one on screen until the new one's
+  // tiles arrive, so changing a look never flashes.
+  const lastBefore = useRef<ViewInfo | null>(null);
   useEffect(() => {
-    store.retain([before?.id, after?.id].filter((id): id is number => id !== undefined));
+    const last = lastBefore.current;
+    if (before && last && last.id !== before.id && last.width === before.width && last.height === before.height) {
+      standInRef.current = standInRef.current ?? last;
+    } else if (!before || !last || last.width !== before.width || last.height !== before.height) {
+      standInRef.current = null;
+    }
+    lastBefore.current = before;
+    const keep = [before?.id, after?.id, standInRef.current?.id].filter((id): id is number => id !== undefined);
+    store.retain(keep);
     requestDraw.current();
   }, [before, after, compare, store]);
 

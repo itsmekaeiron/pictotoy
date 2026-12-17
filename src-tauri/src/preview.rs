@@ -3,7 +3,7 @@
 //! image has transparency and JPEG otherwise, with the source's ICC profile embedded so the
 //! webview color-manages it.
 
-use image::{DynamicImage, imageops::FilterType};
+use image::DynamicImage;
 
 use crate::{
     codecs::{self, Decoded},
@@ -21,13 +21,14 @@ pub fn render(decoded: &Decoded, max_edge: u32) -> Result<Preview> {
     let img = &decoded.image;
     let (w, h) = (img.width(), img.height());
     let scaled = if w.max(h) > max_edge {
-        // Triangle on 8-bit data is plenty for a preview and far faster than Lanczos.
-        let small = if img.color().has_alpha() {
-            DynamicImage::ImageRgba8(img.to_rgba8())
+        // Shrink first (an area average: fast, and plenty for a preview), then go to 8-bit, so
+        // a large 16-bit image is never converted whole.
+        let small = img.thumbnail(max_edge, max_edge);
+        if small.color().has_alpha() {
+            DynamicImage::ImageRgba8(small.to_rgba8())
         } else {
-            DynamicImage::ImageRgb8(img.to_rgb8())
-        };
-        small.resize(max_edge, max_edge, FilterType::Triangle)
+            DynamicImage::ImageRgb8(small.to_rgb8())
+        }
     } else if img.color().has_alpha() {
         DynamicImage::ImageRgba8(img.to_rgba8())
     } else {

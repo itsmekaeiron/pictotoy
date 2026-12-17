@@ -178,6 +178,83 @@ pub fn open(path: &Path) -> Result<(Vec<u8>, Decoded)> {
     Ok((bytes, decoded))
 }
 
+/// A decoded file, shared by the interactive paths (inspection, thumbnail, viewer, look
+/// previews, result view) so a file is decoded once, not once for each of them.
+pub struct Opened {
+    pub bytes: Vec<u8>,
+    pub decoded: Decoded,
+}
+
+/// Decoded files kept for the interactive paths: at most this many, and at most this many bytes.
+const SHARED_ENTRIES: usize = 4;
+const SHARED_BUDGET: usize = 1536 << 20;
+
+struct Slot {
+    key: String,
+    cell: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<Opened>>>>,
+    size: usize,
+    used: u64,
+}
+
+static SHARED: std::sync::Mutex<(u64, Vec<Slot>)> = std::sync::Mutex::new((0, Vec::new()));
+
+fn shared_key(path: &Path) -> String {
+    let (file, _) = split_page(path);
+    let meta = std::fs::metadata(&file).ok();
+    format!("{}|{:?}|{:?}", path.display(), meta.as_ref().and_then(|m| m.modified().ok()), meta.map(|m| m.len()))
+}
+
+/// [`open`], shared: the same file (unchanged on disk) is decoded once while it stays among the
+/// recently used. Callers asking at the same time wait for the one decode instead of starting
+/// their own. Conversions don't use this: they decode afresh and may consume the image.
+pub fn open_shared(path: &Path) -> Result<std::sync::Arc<Opened>> {
+    let key = shared_key(path);
+    let cell = {
+        let mut slots = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        slots.0 += 1;
+        let clock = slots.0;
+        match slots.1.iter_mut().find(|s| s.key == key) {
+            Some(slot) => {
+                slot.used = clock;
+                slot.cell.clone()
+            }
+            None => {
+                let cell = std::sync::Arc::default();
+                slots.1.push(Slot { key: key.clone(), cell: std::sync::Arc::clone(&cell), size: 0, used: clock });
+                cell
+            }
+        }
+    };
+    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(opened) = guard.as_ref() {
+        return Ok(opened.clone());
+    }
+    let opened = match open(path) {
+        Ok((bytes, decoded)) => std::sync::Arc::new(Opened { bytes, decoded }),
+        Err(e) => {
+            drop(guard);
+            SHARED.lock().unwrap_or_else(|e| e.into_inner()).1.retain(|s| s.key != key);
+            return Err(e);
+        }
+    };
+    *guard = Some(opened.clone());
+    drop(guard);
+    let d = &opened.decoded;
+    let size = opened.bytes.len() + d.image.as_bytes().len() + d.frames.iter().map(|f| f.image.as_raw().len()).sum::<usize>();
+    let mut slots = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(slot) = slots.1.iter_mut().find(|s| s.key == key) {
+        slot.size = size;
+    }
+    // Evict the least recently used, never the one just decoded.
+    while slots.1.len() > SHARED_ENTRIES || (slots.1.iter().map(|s| s.size).sum::<usize>() > SHARED_BUDGET && slots.1.len() > 1) {
+        let Some(oldest) = slots.1.iter().enumerate().filter(|(_, s)| s.key != key).min_by_key(|(_, s)| s.used).map(|(i, _)| i) else {
+            break;
+        };
+        slots.1.remove(oldest);
+    }
+    Ok(opened)
+}
+
 /// Shared post-processing: make pixels upright and normalize metadata to match.
 fn finish(decoded: &mut Decoded) {
     let orientation = decoded.info.orientation;

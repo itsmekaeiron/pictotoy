@@ -517,7 +517,12 @@ impl Grade {
 
 /// Pull a linear color back inside [0, 1] toward its own luminance, keeping its hue.
 fn fit_gamut(rgb: [f32; 3]) -> [f32; 3] {
-    let y = luminance(rgb).clamp(0.0, 1.0);
+    fit_toward(rgb, luminance(rgb).clamp(0.0, 1.0))
+}
+
+/// Pull a linear color inside [0, 1] along the line to the gray `y` (the white point is gray in
+/// every RGB space, so this line is the same in any of them).
+fn fit_toward(rgb: [f32; 3], y: f32) -> [f32; 3] {
     let lo = rgb[0].min(rgb[1]).min(rgb[2]);
     let hi = rgb[0].max(rgb[1]).max(rgb[2]);
     let mut t = 1.0f32;
@@ -582,7 +587,10 @@ pub fn apply_image(img: &DynamicImage, profile: Option<&[u8]>, look: &LookSettin
 }
 
 fn grade_pixels(px: &mut [[f32; 4]], space: &Space, grade: &Grade, strength: f32, color: bool, bounded: bool) -> Result<()> {
-    let linear709 = color::linear_709_profile()?;
+    let linear709 = match space {
+        Space::Icc(_) => Some(color::linear_709_profile()?),
+        _ => None,
+    };
     match space {
         Space::Srgb => px.par_iter_mut().for_each(|p| {
             for v in &mut p[..3] {
@@ -590,7 +598,7 @@ fn grade_pixels(px: &mut [[f32; 4]], space: &Space, grade: &Grade, strength: f32
             }
         }),
         Space::Linear => {}
-        Space::Icc(profile) => color::transform_rgba_f32(px, profile, &linear709)?,
+        Space::Icc(profile) => color::transform_rgba_f32(px, profile, linear709.as_ref().unwrap())?,
     }
     let gains = grade.gains();
     let srgb = matches!(space, Space::Srgb);
@@ -615,9 +623,115 @@ fn grade_pixels(px: &mut [[f32; 4]], space: &Space, grade: &Grade, strength: f32
             }
         }),
         Space::Linear => {}
-        Space::Icc(profile) => color::transform_rgba_f32(px, &linear709, profile)?,
+        Space::Icc(profile) => {
+            color::transform_rgba_f32(px, linear709.as_ref().unwrap(), profile)?;
+            // The transform is unbounded; integer data can't hold what's outside the profile's
+            // gamut, so fit it there, keeping hue, rather than clipping each channel.
+            if bounded {
+                fit_into_profile(px, profile, linear709.as_ref().unwrap())?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Bring colors outside a profile's gamut (encoded values outside [0, 1]) back inside: each is
+/// desaturated toward its own gray, in linear light, just enough to fit. Only out-of-gamut
+/// pixels are touched; usually there are few.
+fn fit_into_profile(px: &mut [[f32; 4]], profile: &Profile, linear709: &Profile) -> Result<()> {
+    use lcms2::{DisallowCache, Flags, GlobalContext, Intent, PixelFormat, Transform};
+    let make = |from: &Profile, to: &Profile| {
+        Transform::<[f32; 3], [f32; 3], GlobalContext, DisallowCache>::new_flags_context(
+            GlobalContext::new(),
+            from,
+            PixelFormat::RGB_FLT,
+            to,
+            PixelFormat::RGB_FLT,
+            Intent::RelativeColorimetric,
+            Flags::NO_CACHE,
+        )
+        .map_err(|e| Error::Color(e.to_string()))
+    };
+    let (to_linear, to_profile) = (make(profile, linear709)?, make(linear709, profile)?);
+    const EPS: f32 = 1e-4;
+    let inside = |c: &[f32; 3]| c.iter().all(|v| (-EPS..=1.0 + EPS).contains(v));
+    px.par_iter_mut().for_each(|p| {
+        let enc = [p[0], p[1], p[2]];
+        if inside(&enc) {
+            return;
+        }
+        let mut lin = [[0.0f32; 3]];
+        to_linear.transform_pixels(&[enc], &mut lin);
+        let lin = lin[0];
+        let y = luminance(lin).clamp(0.0, 1.0);
+        let at = |t: f32| {
+            let mut out = [[0.0f32; 3]];
+            to_profile.transform_pixels(&[lin.map(|v| y + (v - y) * t)], &mut out);
+            out[0]
+        };
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            if inside(&at(mid)) { lo = mid } else { hi = mid }
+        }
+        let fitted = at(lo).map(|v| v.clamp(0.0, 1.0));
+        p[..3].copy_from_slice(&fitted);
+    });
+    Ok(())
+}
+
+/// Linear Display P3 → linear BT.709, and back (D65).
+const P3_TO_709: [[f32; 3]; 3] = [
+    [1.224_940_1, -0.224_940_4, 0.0],
+    [-0.042_056_955, 1.042_057_1, 0.0],
+    [-0.019_637_555, -0.078_636_05, 1.098_273_5],
+];
+const BT709_TO_P3: [[f32; 3]; 3] = [
+    [0.822_462_1, 0.177_538, 0.0],
+    [0.033_194_2, 0.966_805_8, 0.0],
+    [0.017_082_67, 0.072_397_4, 0.910_519_9],
+];
+
+fn mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
+}
+
+fn srgb_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| std::array::from_fn(|i| srgb_decode(i as f32 / 255.0)))
+}
+
+/// Grade an 8-bit RGBA display tile in place (sRGB, or Display P3, which shares the sRGB
+/// curve): the viewer's live preview of a look. Pointwise, so tiles can be graded one at a
+/// time as they're shown; `width` is the tile's width, for the dither pattern.
+pub fn grade_tile(rgba: &mut [u8], width: u32, look: &LookSettings, display_p3: bool, color: bool) {
+    let grade = look.id.grade();
+    let strength = f32::from(look.strength.min(100)) / 100.0;
+    if strength == 0.0 {
+        return;
+    }
+    let gains = grade.gains();
+    let lin = srgb_lut();
+    let width = width.max(1) as usize;
+    rgba.par_chunks_mut(4 * width).enumerate().for_each(|(y, row)| {
+        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            let mut src = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
+            if display_p3 {
+                src = mul(&P3_TO_709, src);
+            }
+            let graded = grade.apply(src, gains, color);
+            let out: [f32; 3] = std::array::from_fn(|i| {
+                let v = src[i] + (graded[i] - src[i]) * strength;
+                if v.is_finite() { v } else { src[i] }
+            });
+            // Fit as the conversion does: toward the color's own gray, inside the display's gamut.
+            let gray = luminance(out).clamp(0.0, 1.0);
+            let out = fit_toward(if display_p3 { mul(&BT709_TO_P3, out) } else { out }, gray).map(color::srgb_encode);
+            for c in 0..3 {
+                p[c] = q8(out[c], x as u32, y as u32, c as u32);
+            }
+        }
+    });
 }
 
 /// Triangular dither in [−1, 1] LSB from a pixel position: breaks up banding in 8-bit output.
@@ -689,6 +803,8 @@ pub fn previews(decoded: &Decoded, edge: u32) -> Result<Vec<Vec<u8>>> {
     let img = &decoded.image;
     let float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
     let profile = color::source_profile(decoded.meta.icc.as_deref(), decoded.info.cicp)?;
+    // Shrink first (an area average), so a large image is never converted whole.
+    let img = &img.thumbnail(edge, edge);
     let base = if float && profile.is_none() {
         // Linear float data: encode with the sRGB curve, so the preview is plain sRGB.
         let rgb = img.to_rgb32f();
@@ -700,7 +816,7 @@ pub fn previews(decoded: &Decoded, edge: u32) -> Result<Vec<Vec<u8>>> {
     } else {
         DynamicImage::ImageLuma8(img.to_luma8())
     };
-    let small = base.resize(edge, edge, image::imageops::FilterType::Triangle);
+    let small = base;
     let meta = crate::metadata::Metadata { icc: profile.clone(), exif: None, xmp: None };
     // Gray previews are encoded as RGB, which the (gray → RGB) profile describes.
     let encode = |img: &DynamicImage| crate::codecs::jpeg::encode(&DynamicImage::ImageRgb8(img.to_rgb8()), &meta, 88);
@@ -897,6 +1013,27 @@ mod tests {
             image::imageops::overlay(&mut sheet, img, i64::from(cx), i64::from(cy));
         }
         sheet.save(out).unwrap();
+    }
+
+    /// The viewer's live tiles match what the conversion writes (8-bit sRGB and Display P3).
+    #[test]
+    fn live_tiles_match_the_conversion() {
+        let img = RgbaImage::from_fn(96, 64, |x, y| Rgba([(x * 2 + 40) as u8, (y * 3 + 20) as u8, ((x + y) * 2) as u8, 255]));
+        for id in ALL {
+            let look = LookSettings { id, strength: 80 };
+            let exact = apply_image(&DynamicImage::ImageRgba8(img.clone()), None, &look).unwrap().into_rgba8();
+            let mut tile = img.clone().into_raw();
+            grade_tile(&mut tile, 96, &look, false, true);
+            let max = exact.as_raw().iter().zip(&tile).map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs()).max().unwrap();
+            assert!(max <= 2, "{id:?}: live tile differs by {max}");
+
+            let p3 = color::test_p3_icc();
+            let exact = apply_image(&DynamicImage::ImageRgba8(img.clone()), Some(&p3), &look).unwrap().into_rgba8();
+            let mut tile = img.clone().into_raw();
+            grade_tile(&mut tile, 96, &look, true, true);
+            let max = exact.as_raw().iter().zip(&tile).map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs()).max().unwrap();
+            assert!(max <= 4, "{id:?}: live P3 tile differs by {max}");
+        }
     }
 
     #[test]

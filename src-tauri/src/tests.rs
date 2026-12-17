@@ -1244,3 +1244,47 @@ mod formats {
         let _ = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(1, 1);
     }
 }
+
+/// Timings of the interactive paths, for performance work:
+/// PICTOTOY_PERF=photo cargo test perf_probe -- --ignored --nocapture
+#[test]
+#[ignore]
+fn perf_probe() {
+    use std::time::Instant;
+    let path = std::path::PathBuf::from(std::env::var("PICTOTOY_PERF").expect("set PICTOTOY_PERF"));
+    let t = Instant::now();
+    let (bytes, decoded) = crate::codecs::open(&path).unwrap();
+    println!("decode            {:>7.0} ms  ({}×{})", t.elapsed().as_secs_f64() * 1e3, decoded.info.width, decoded.info.height);
+    let t = Instant::now();
+    let _ = crate::pipeline::inspect_decoded(&decoded, &bytes);
+    println!("inspect           {:>7.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    let t = Instant::now();
+    let _ = crate::preview::render(&decoded, 160).unwrap();
+    println!("thumbnail         {:>7.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    let views = crate::viewer::Views::default();
+    let t = Instant::now();
+    let _ = views.open(&path, crate::viewer::DisplaySpace::Srgb).unwrap();
+    println!("open view         {:>7.0} ms  (decode included)", t.elapsed().as_secs_f64() * 1e3);
+    let t = Instant::now();
+    let _ = crate::looks::previews(&decoded, 280).unwrap();
+    println!("look previews     {:>7.0} ms  (decode excluded)", t.elapsed().as_secs_f64() * 1e3);
+    let look = crate::looks::LookSettings { id: crate::looks::LookId::Momiji, strength: 100 };
+    let t = Instant::now();
+    let _ = crate::looks::apply(decoded.clone(), &look).unwrap();
+    println!("look full image   {:>7.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    let t = Instant::now();
+    let _ = crate::codecs::open_shared(&path).unwrap();
+    println!("shared open, cold {:>7.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    let t = Instant::now();
+    let _ = crate::codecs::open_shared(&path).unwrap();
+    println!("shared open, warm {:>7.2} ms", t.elapsed().as_secs_f64() * 1e3);
+    let base = views.open(&path, crate::viewer::DisplaySpace::Srgb).unwrap();
+    let t = Instant::now();
+    let graded = views.open_look(base.id, look, true, crate::viewer::DisplaySpace::Srgb).unwrap();
+    println!("open look view    {:>7.2} ms", t.elapsed().as_secs_f64() * 1e3);
+    let t = Instant::now();
+    for i in 0..8 {
+        let _ = views.tile(graded.id, 0, i % 4, i / 4).unwrap();
+    }
+    println!("graded tile (avg) {:>7.2} ms", t.elapsed().as_secs_f64() * 1e3 / 8.0);
+}

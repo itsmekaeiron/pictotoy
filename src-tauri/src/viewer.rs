@@ -9,6 +9,10 @@
 //! The "result" view shows what a conversion with the given settings produces: the prepared
 //! pixels for lossless targets (alpha flattened, depth reduced, nothing else changes), or the
 //! encoded file decoded again for lossy ones, with its size and PSNR.
+//!
+//! A "look" view previews a seasonal look live: it shares the original's pyramid and grades
+//! each tile as it's requested, so switching looks or dragging the strength costs only the tiles
+//! on screen.
 
 use std::{
     path::Path,
@@ -25,6 +29,7 @@ use crate::{
     codecs::{self, Decoded},
     color::{self, Cicp},
     error::{Error, Result},
+    looks::LookSettings,
     pipeline::{self, ConvertSettings},
     registry::{self, FormatId},
 };
@@ -75,6 +80,14 @@ pub struct ResultView {
     pub stats: ResultStats,
 }
 
+/// How a look view grades its tiles.
+#[derive(Clone, Copy)]
+struct TileGrade {
+    look: LookSettings,
+    display_p3: bool,
+    color: bool,
+}
+
 struct Entry {
     id: u64,
     key: String,
@@ -83,6 +96,9 @@ struct Entry {
     stats: Option<ResultStats>,
     bytes: usize,
     used: u64,
+    grade: Option<TileGrade>,
+    /// The view whose pyramid a look view shares; using it keeps that view too.
+    base: Option<u64>,
 }
 
 #[derive(Default)]
@@ -113,6 +129,20 @@ impl Views {
 
     fn insert(&self, key: String, view: View, hdr: bool, stats: Option<ResultStats>) -> ViewInfo {
         let bytes = view.levels.iter().map(|l| l.as_raw().len()).sum();
+        self.insert_shared(key, Arc::new(view), hdr, stats, None, None, bytes)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_shared(
+        &self,
+        key: String,
+        view: Arc<View>,
+        hdr: bool,
+        stats: Option<ResultStats>,
+        grade: Option<TileGrade>,
+        base: Option<u64>,
+        bytes: usize,
+    ) -> ViewInfo {
         let mut inner = self.lock();
         inner.next_id += 1;
         inner.clock += 1;
@@ -126,24 +156,31 @@ impl Views {
         };
         let used = inner.clock;
         inner.entries.retain(|e| e.key != key);
-        inner.entries.push(Entry { id: info.id, key, view: Arc::new(view), info: info.clone(), stats, bytes, used });
+        inner.entries.push(Entry { id: info.id, key, view, info: info.clone(), stats, bytes, used, grade, base });
         // Evict least recently used, but keep the two most recent (a compare pair).
         while inner.entries.iter().map(|e| e.bytes).sum::<usize>() > BUDGET && inner.entries.len() > 2 {
             let oldest = inner.entries.iter().enumerate().min_by_key(|(_, e)| e.used).map(|(i, _)| i).unwrap();
             inner.entries.remove(oldest);
+            // Look views go with the view they share.
+            let ids: Vec<u64> = inner.entries.iter().map(|e| e.id).collect();
+            inner.entries.retain(|e| e.base.is_none_or(|b| ids.contains(&b)));
         }
         info
     }
 
     /// Raw RGBA tile, prefixed by its width and height (u32 little-endian each).
     pub fn tile(&self, id: u64, level: u32, tx: u32, ty: u32) -> Result<Vec<u8>> {
-        let view = {
+        let (view, grade) = {
             let mut inner = self.lock();
             inner.clock += 1;
             let clock = inner.clock;
             let entry = inner.entries.iter_mut().find(|e| e.id == id).ok_or(Error::ViewExpired)?;
             entry.used = clock;
-            entry.view.clone()
+            let (view, grade, base) = (entry.view.clone(), entry.grade, entry.base);
+            if let Some(base) = inner.entries.iter_mut().find(|e| Some(e.id) == base) {
+                base.used = clock;
+            }
+            (view, grade)
         };
         let img = view.levels.get(level as usize).ok_or(Error::ViewExpired)?;
         let (x0, y0) = (tx * TILE, ty * TILE);
@@ -160,6 +197,9 @@ impl Views {
             let start = y as usize * stride + x0 as usize * 4;
             out.extend_from_slice(&raw[start..start + w as usize * 4]);
         }
+        if let Some(g) = grade {
+            crate::looks::grade_tile(&mut out[8..], w, &g.look, g.display_p3, g.color);
+        }
         Ok(out)
     }
 
@@ -169,10 +209,28 @@ impl Views {
         if let Some((info, _)) = self.cached(&key) {
             return Ok(info);
         }
-        let (_, decoded) = codecs::open(path)?;
-        let hdr = is_hdr(&decoded);
+        let opened = codecs::open_shared(path)?;
+        let decoded = &opened.decoded;
+        let hdr = is_hdr(decoded);
         let view = build(&decoded.image, decoded.meta.icc.as_deref(), decoded.info.cicp, space);
         Ok(self.insert(key, view, hdr, None))
+    }
+
+    /// A live preview of `look` on an open view (`base`): its tiles are graded as they're
+    /// requested. `color` is false for gray sources, which only get the tonal part. HDR views
+    /// aren't graded, matching the conversion.
+    pub fn open_look(&self, base: u64, look: LookSettings, color: bool, space: DisplaySpace) -> Result<ViewInfo> {
+        let key = format!("look|{base}|{:?}|{}|{color}|{space:?}", look.id, look.strength);
+        if let Some((info, _)) = self.cached(&key) {
+            return Ok(info);
+        }
+        let (view, hdr) = {
+            let inner = self.lock();
+            let entry = inner.entries.iter().find(|e| e.id == base && e.base.is_none()).ok_or(Error::ViewExpired)?;
+            (entry.view.clone(), entry.info.hdr)
+        };
+        let grade = (!hdr && look.strength > 0).then_some(TileGrade { look, display_p3: space == DisplaySpace::DisplayP3, color });
+        Ok(self.insert_shared(key, view, hdr, None, grade, Some(base), 0))
     }
 
     /// A view of what converting `path` with `settings` would produce.
@@ -186,8 +244,8 @@ impl Views {
         if let Some((view, Some(stats))) = self.cached(&key) {
             return Ok(ResultView { view, stats });
         }
-        let (_, decoded) = codecs::open(path)?;
-        let decoded = upscaled(path, decoded, settings)?;
+        let opened = codecs::open_shared(path)?;
+        let decoded = upscaled(path, &opened.decoded, settings)?;
         let (view, stats) = result(&decoded, settings, space)?;
         let view = self.insert(key, view, is_hdr(&decoded), Some(stats.clone()));
         Ok(ResultView { view, stats })
@@ -197,12 +255,12 @@ impl Views {
 /// The source as the conversion will see it: with the look applied and upscaled when the
 /// settings say so. The last result is kept, so changing only the format or quality doesn't
 /// grade or upscale again.
-fn upscaled(path: &Path, decoded: Decoded, s: &ConvertSettings) -> Result<Decoded> {
+fn upscaled(path: &Path, decoded: &Decoded, s: &ConvertSettings) -> Result<Decoded> {
     type Last = Option<(String, Arc<Decoded>)>;
     static LAST: Mutex<Last> = Mutex::new(None);
     let look = s.look.filter(|l| l.strength > 0);
     if look.is_none() && s.upscale.is_none() && s.max_edge.is_none() {
-        return Ok(decoded);
+        return Ok(decoded.clone());
     }
     let keeps_animation = registry::spec(s.format).animation;
     let key = format!("{}|{:?}|{:?}|{:?}|{:?}|{keeps_animation}", path.display(), modified(path), look, s.upscale, s.max_edge);
@@ -212,8 +270,8 @@ fn upscaled(path: &Path, decoded: Decoded, s: &ConvertSettings) -> Result<Decode
         }
     }
     let decoded = match look {
-        Some(look) => crate::looks::apply(decoded, &look)?,
-        None => decoded,
+        Some(look) => crate::looks::apply(decoded.clone(), &look)?,
+        None => decoded.clone(),
     };
     let up = crate::upscale::apply_all(decoded, s.upscale.as_ref(), s.max_edge, keeps_animation, &|_| Ok(()))?;
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::new(up.clone())));
@@ -465,5 +523,41 @@ mod tests {
         assert_eq!((exact.view.width, exact.view.height), (200, 150));
         // Cached: same id the second time.
         assert_eq!(views.open_result(&path, &s, DisplaySpace::Srgb).unwrap().view.id, exact.view.id);
+    }
+
+    #[test]
+    fn look_views_grade_tiles_and_leave_the_original_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.png");
+        image::RgbImage::from_fn(300, 200, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])).save(&path).unwrap();
+        let views = Views::default();
+        let base = views.open(&path, DisplaySpace::Srgb).unwrap();
+        let before = views.tile(base.id, 0, 0, 0).unwrap();
+        let look = LookSettings { id: crate::looks::LookId::Momiji, strength: 100 };
+        let graded = views.open_look(base.id, look, true, DisplaySpace::Srgb).unwrap();
+        assert_ne!(graded.id, base.id);
+        assert_eq!((graded.width, graded.height, graded.levels), (base.width, base.height, base.levels));
+        let tile = views.tile(graded.id, 0, 0, 0).unwrap();
+        assert_eq!(tile.len(), before.len());
+        assert_ne!(tile, before, "look applied");
+        assert_eq!(views.tile(base.id, 0, 0, 0).unwrap(), before, "original untouched");
+        // The same look again is the same view; strength 0 shows the original pixels.
+        assert_eq!(views.open_look(base.id, look, true, DisplaySpace::Srgb).unwrap().id, graded.id);
+        let off = views.open_look(base.id, LookSettings { strength: 0, ..look }, true, DisplaySpace::Srgb).unwrap();
+        assert_eq!(views.tile(off.id, 0, 0, 0).unwrap(), before);
+    }
+
+    #[test]
+    fn shared_decodes_happen_once_per_file_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3])).save(&path).unwrap();
+        let a = codecs::open_shared(&path).unwrap();
+        let b = codecs::open_shared(&path).unwrap();
+        assert!(Arc::ptr_eq(&a, &b), "decoded once");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        image::RgbImage::from_pixel(9, 8, image::Rgb([1, 2, 3])).save(&path).unwrap();
+        let c = codecs::open_shared(&path).unwrap();
+        assert_eq!(c.decoded.info.width, 9, "a changed file is decoded again");
     }
 }

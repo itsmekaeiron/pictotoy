@@ -41,6 +41,7 @@ pub fn run() {
             commands::plan,
             commands::preview,
             commands::look_previews,
+            commands::open_look_view,
             commands::start_batch,
             commands::pause_batch,
             commands::resume_batch,

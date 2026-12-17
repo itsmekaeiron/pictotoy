@@ -631,6 +631,10 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   const saved =
     item?.status === "done" && item.report?.output && item.convertedWith === settingsKey ? item.report.output : null;
   const formatName = formats.find((f) => f.id === settings.format)?.name ?? settings.format.toUpperCase();
+  // The look, shown live in the main view (HDR sources keep their colors, as in the conversion).
+  const look = settings.look && settings.look.strength > 0 && !item?.warnings.some((w) => w.kind === "lookHdr") ? settings.look : null;
+  const color = !(item?.inspection?.info.grayscale ?? false);
+  const [graded, setGraded] = useState<ViewInfo | null>(null);
 
   useEffect(() => {
     if (!path) {
@@ -647,6 +651,26 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
       cancelled = true;
     };
   }, [path, reload]);
+
+  // The look, live: a view sharing the original's pixels, graded tile by tile as it's drawn, so
+  // picking a look or dragging its strength shows at once.
+  const baseId = before.value?.id;
+  useEffect(() => {
+    if (baseId === undefined || !look) {
+      setGraded(null);
+      return;
+    }
+    let cancelled = false;
+    ipc.openLookView(baseId, look, color, displaySpace).then(
+      (view) => !cancelled && setGraded(view),
+      () => !cancelled && setGraded(null),
+    );
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseId, look?.id, look?.strength, color]);
+  const shown = !compare && look && graded ? graded : (before.value ?? null);
 
   // The right side: the saved file if it matches the current settings, otherwise the result of
   // encoding with them now (debounced, so dragging the quality slider doesn't queue encodes).
@@ -812,8 +836,8 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
           </div>
         ) : item ? (
           <Viewer
-            before={before.value ?? null}
-            after={compare ? (after.value?.view ?? null) : null}
+            before={shown}
+            after={compare ? (after.loading && look && graded ? graded : (after.value?.view ?? null)) : null}
             compare={compare}
             fitKey={item.id}
             controls={controls}
@@ -827,6 +851,20 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
               </div>
             )}
             <AnimatePresence>
+              {!compare && look && hasView && (
+                <motion.div
+                  key="look-label"
+                  className="compare-labels"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={snappy}
+                >
+                  <span className="compare-label">
+                    {lookById(look.id).name} look{look.strength < 100 ? ` · ${look.strength}%` : ""} · <kbd>Space</kbd> compares with the original
+                  </span>
+                </motion.div>
+              )}
               {compare && hasView && (
                 <motion.div
                   key="labels"

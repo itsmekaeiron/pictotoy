@@ -261,6 +261,9 @@ export const ipc = {
   openResultView: (path: string, settings: ConvertSettings, space: DisplaySpace) =>
     invoke<ResultView>("open_result_view", { path, settings, space }),
   /** Width and height (u32 LE each), then raw RGBA. */
+  /** A live preview of a look on an open view; its tiles are graded as they're requested. */
+  openLookView: (base: number, look: LookSettings, color: boolean, space: DisplaySpace) =>
+    invoke<ViewInfo>("open_look_view", { base, look, color, space }),
   viewTile: (id: number, level: number, x: number, y: number) => invoke<ArrayBuffer>("view_tile", { id, level, x, y }),
   onBatchItem: (handler: (event: ItemEvent) => void): Promise<UnlistenFn> =>
     listen<ItemEvent>("batch://item", (event) => handler(event.payload)),

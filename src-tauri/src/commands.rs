@@ -88,8 +88,8 @@ fn walk(path: &Path, out: &mut BTreeSet<PathBuf>, depth: usize) {
 pub async fn inspect(path: PathBuf, cache: State<'_, Inspections>) -> Result<Inspection> {
     let p = path.clone();
     let inspection = blocking(move || {
-        let (bytes, decoded) = codecs::open(&p)?;
-        Ok(pipeline::inspect_decoded(&decoded, &bytes))
+        let opened = codecs::open_shared(&p)?;
+        Ok(pipeline::inspect_decoded(&opened.decoded, &opened.bytes))
     })
     .await?;
     cache.0.lock().unwrap().insert(path, inspection.clone());
@@ -117,8 +117,8 @@ pub fn plan(
 #[tauri::command]
 pub async fn preview(path: PathBuf, max_edge: u32) -> Result<Response> {
     blocking(move || {
-        let (_, decoded) = codecs::open(&path)?;
-        let preview = preview::render(&decoded, max_edge.clamp(16, 8192))?;
+        let opened = codecs::open_shared(&path)?;
+        let preview = preview::render(&opened.decoded, max_edge.clamp(16, 8192))?;
         Ok(Response::new(preview.bytes))
     })
     .await
@@ -129,8 +129,8 @@ pub async fn preview(path: PathBuf, max_edge: u32) -> Result<Response> {
 #[tauri::command]
 pub async fn look_previews(path: PathBuf, edge: u32) -> Result<Response> {
     blocking(move || {
-        let (_, decoded) = codecs::open(&path)?;
-        let previews = crate::looks::previews(&decoded, edge.clamp(32, 512))?;
+        let opened = codecs::open_shared(&path)?;
+        let previews = crate::looks::previews(&opened.decoded, edge.clamp(32, 512))?;
         let mut out = Vec::with_capacity(4 + previews.iter().map(|p| p.len() + 4).sum::<usize>());
         out.extend_from_slice(&(previews.len() as u32).to_le_bytes());
         for p in &previews {
@@ -249,10 +249,24 @@ pub async fn open_result_view(
     blocking(move || views.open_result(&path, &settings, space)).await
 }
 
-/// One tile of a view: width and height (u32 LE each), then raw RGBA.
+/// One tile of a view: width and height (u32 LE each), then raw RGBA. Off the main thread:
+/// look views grade their tiles here.
 #[tauri::command]
-pub fn view_tile(id: u64, level: u32, x: u32, y: u32, views: State<'_, Arc<Views>>) -> Result<Response> {
-    Ok(Response::new(views.tile(id, level, x, y)?))
+pub async fn view_tile(id: u64, level: u32, x: u32, y: u32, views: State<'_, Arc<Views>>) -> Result<Response> {
+    let views = views.inner().clone();
+    blocking(move || Ok(Response::new(views.tile(id, level, x, y)?))).await
+}
+
+/// A live preview of a look on an open view: tiles are graded as they're requested.
+#[tauri::command]
+pub fn open_look_view(
+    base: u64,
+    look: crate::looks::LookSettings,
+    color: bool,
+    space: DisplaySpace,
+    views: State<'_, Arc<Views>>,
+) -> Result<ViewInfo> {
+    views.open_look(base, look, color, space)
 }
 
 /// What the clipboard holds, as paths to queue: copied files as they are, or a copied picture
