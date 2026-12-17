@@ -32,6 +32,9 @@ To update, run the newer installer; it upgrades the app in place.
 - **Nothing lost without warning.** Bit depth, transparency, color profiles, EXIF and XMP are
   kept. Before converting, Pictotoy lists anything the target format can't hold and suggests a
   format that can. An optional Verify step re-reads each saved file to confirm it.
+- **Seasonal looks.** Ten color looks inspired by Japan's seasons, from Sakura in spring to
+  Yukigeshiki snowscapes in winter, with live previews of your photo and a strength slider.
+  See [Seasonal looks](#seasonal-looks).
 - **AI upscaling.** 2×, 3× or 4× with Real-ESRGAN (photo and illustration models) and an
   adjustable denoise, or Lanczos3 without a GPU. See [How upscaling works](#how-upscaling-works).
 - **Batches.** Convert whole folders in parallel, with pause, resume, cancel, retry and undo.
@@ -163,6 +166,44 @@ Against the JPEG preview Apple embeds, the render matches tone and brightness (a
 PSNR). It is slightly warmer: Apple neutralizes mixed lighting further than the file's as-shot
 white balance does.
 
+## Seasonal looks
+
+Turn on **Apply a seasonal look** in the inspector, pick a season, then a look. Each tile
+previews the selected photo with that look; Space compares the full image before and after.
+**Strength** blends between the original (0%) and the full look (100%).
+
+| Season | Look | Meaning | Character |
+| --- | --- | --- | --- |
+| 春 Spring | Sakura 桜 | Cherry blossom | Airy and bright; blossoms turn soft pink, gentle contrast, calm greens |
+| | Hanagasumi 花霞 | Blossom haze | Soft pastels, faded blacks, pale highlights |
+| 梅雨 Early summer, rainy season | Shinryoku 新緑 | Fresh green | Clear and luminous; young leaves glow yellow-green |
+| | Ajisai 紫陽花 | Hydrangea | Cool and moody; deeper blues and violets over teal shadows |
+| 夏 Summer | Natsuzora 夏空 | Summer sky | Crisp contrast, deep clear blues, turquoise water, natural skin |
+| | Hanabi 花火 | Fireworks | Summer nights; blue-black shadows and warm, glowing lights |
+| 秋 Autumn | Momiji 紅葉 | Autumn leaves | Rich maple reds and ginkgo golds, greens toward olive |
+| | Akibare 秋晴れ | Clear skies | Golden low light, mellow contrast, warm highlights over cool shadows |
+| 冬 Winter | Yukigeshiki 雪景色 | Snowscape | Clean bright whites, cool blue shadows, quiet colors |
+| | Fuyu no Akari 冬の灯 | Winter lights | Warm illuminations glowing against cool blue shadows |
+
+The picker opens on the current season in Japan. Looks are also in the command palette
+(Ctrl+K, then type a look or season name), and presets remember the look and its strength.
+
+How a look is applied ([looks.rs](src-tauri/src/looks.rs)):
+
+- **Where.** Right after decoding, before upscaling and resizing, as its own progress step. The
+  compare view and Verify both work on the graded image.
+- **Color space.** Pixels are converted from the image's own profile to linear light. White
+  balance and exposure are applied there; tone, saturation and hue adjustments run in OKLab,
+  which is perceptually uniform, so a color keeps its hue as it gets lighter or richer. The
+  result is converted back to the original profile.
+- **Quality.** The original bit depth, alpha and color profile are kept. The tone curve is
+  strictly increasing (tones never invert). Out-of-gamut colors are pulled toward their own
+  lightness, keeping hue, instead of being clipped per channel. Vibrance spares skin tones.
+  8-bit output is dithered so smooth gradients don't band. Gray images get only the tonal part
+  and stay gray. Float (HDR) values above 1 are kept.
+- **Grades, not LUTs.** Each look is a small set of parameters written for Pictotoy, with no
+  third-party presets or lookup tables.
+
 ## Known limitations
 
 - **Platforms.** Windows only for now. macOS and Linux packaging is configured but untested:
@@ -170,7 +211,7 @@ white balance does.
   ImageIO decode path hasn't been compiled on a Mac yet.
 - **Updates** are found, not installed: the download link opens the release page.
 - **HDR.** PQ/HLG images are shown without tone mapping (the caption says so) and can be
-  converted to AVIF only.
+  converted to AVIF only. Seasonal looks aren't applied to them yet; the planner says so.
 - **Formats:**
   - HEIC can't be written (see above). JPEG XR is read on Windows only.
   - TIFF output keeps ICC and XMP but not EXIF. The planner says so and suggests PNG.
@@ -416,6 +457,10 @@ records the exact source archives and the vcpkg commit that built them (see
   upscaler installed and a GPU present, both models run for real: the result reduced back
   matches the source above 30 dB, edges stay sharp, and 16-bit gradients keep more than 256
   levels.
+- Looks: the color conversions alone are lossless at 16-bit (sRGB, ICC and linear float),
+  every look keeps tones in order and stays within a sensible strength, strength 0 changes
+  nothing, each look does what its name says on characteristic colors (maple red, blossom
+  pink, snow, sky), skin is spared, gray stays gray, alpha and HDR values survive.
 - Formats: profile-less targets store sRGB exactly, icons hold every size, GIF stays close,
   animations keep every frame and its timing, EXR round-trips linear light, PSD composites,
   SVG and PDF render at 300 dpi, page paths round-trip and Ultra HDR gain maps are detected.
@@ -424,6 +469,9 @@ Set `PICTOTOY_FIXTURES=/path/to/folder` (default `../fixtures`) to also convert 
 HEIC/AVIF/JPEG files. For HEIC, the test checks that the OS decoder and libheif agree. Set
 `PICTOTOY_RAW=/path/to/folder` to develop real camera raws and check their size, orientation
 and camera metadata (CC0 samples from [raw.pixls.us](https://raw.pixls.us) work well).
+
+To tune the looks by eye, render a contact sheet of every look for a photo:
+`PICTOTOY_LOOK_SHEET=photo.jpg PICTOTOY_LOOK_OUT=sheet.png cargo test contact_sheet -- --ignored`.
 
 To re-measure the memory factors, run the ignored probe and watch the process's peak working
 set: `PICTOTOY_MEASURE=big.png PICTOTOY_MEASURE_FORMAT=avif cargo test measure_one_conversion -- --ignored`.
@@ -440,6 +488,7 @@ src/                     React UI
   AboutDialog.tsx        version, update check, third-party licenses
   generated/licenses.json  notices for the About screen (npm run licenses)
   presets.ts             built-in presets, custom presets in local storage
+  looks.ts               seasonal look names, seasons and descriptions for the picker
   store.ts               Zustand queue state; inspection, planning and conversion
   ipc.ts                 typed wrappers for the Rust commands
   viewer/                canvas viewer: tiles, pan/zoom/compare, glide physics
@@ -451,6 +500,7 @@ src-tauri/src/
                          jxl, raw, dng, psd, svg, pdf, icons, anim, simple)
   metadata/              EXIF/XMP parsing, orientation, GPS stripping, EXIF writer (raws)
   color.rs               lcms2: CICP→ICC, gray→RGB profiles, profile descriptions
+  looks.rs               seasonal looks: grades in linear light and OKLab, previews
   resize.rs              Lanczos3 in linear light
   upscale.rs             Real-ESRGAN process, GPU probe, tiling and seamless blending, Lanczos3
                          upscale, fit to a long edge

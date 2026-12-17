@@ -286,6 +286,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       stripGps: true,
       background: [255, 255, 255],
       verify: true,
+      look: null,
       upscale: null,
       maxEdge: null,
     },

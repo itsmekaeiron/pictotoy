@@ -105,6 +105,24 @@ export type UpscaleSettings = {
   denoise: number;
 };
 
+export type LookId =
+  | "sakura"
+  | "hanagasumi"
+  | "shinryoku"
+  | "ajisai"
+  | "natsuzora"
+  | "hanabi"
+  | "momiji"
+  | "akibare"
+  | "yukigeshiki"
+  | "fuyuNoAkari";
+
+export type LookSettings = {
+  id: LookId;
+  /** 0–100: how much of the look is applied. */
+  strength: number;
+};
+
 export type UpdateInfo = { current: string; latest: string; newer: boolean; url: string };
 
 export type UpscalerStatus = { installed: boolean; available: boolean; gpus: string[]; reason: string | null };
@@ -117,6 +135,8 @@ export type ConvertSettings = {
   stripGps: boolean;
   background: [number, number, number];
   verify: boolean;
+  /** A seasonal color look, applied before upscaling. */
+  look: LookSettings | null;
   upscale: UpscaleSettings | null;
   /** Shrink so the long edge is at most this many pixels (after upscaling). Never enlarges. */
   maxEdge: number | null;
@@ -162,7 +182,7 @@ export type ConvertReport = {
 
 export type UiError = { code: string; message: string; detail: string };
 
-export type Stage = "reading" | "decoding" | "upscaling" | "encoding" | "verifying" | "writing";
+export type Stage = "reading" | "decoding" | "grading" | "upscaling" | "encoding" | "verifying" | "writing";
 
 export type ItemState =
   | { state: "running"; stage: Stage; progress: number }
@@ -216,6 +236,19 @@ export const ipc = {
     const view = new Uint8Array(bytes);
     const type = view[0] === 0x89 ? "image/png" : "image/jpeg";
     return URL.createObjectURL(new Blob([view], { type }));
+  },
+  /** Previews for the look picker, as object URLs: the original, then each look in LOOKS order. */
+  lookPreviews: async (path: string, edge: number) => {
+    const bytes = new Uint8Array(await invoke<ArrayBuffer>("look_previews", { path, edge }));
+    const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const urls: string[] = [];
+    let at = 4;
+    for (let i = 0; i < data.getUint32(0, true); i++) {
+      const len = data.getUint32(at, true);
+      urls.push(URL.createObjectURL(new Blob([bytes.slice(at + 4, at + 4 + len)], { type: "image/jpeg" })));
+      at += 4 + len;
+    }
+    return urls;
   },
   /** Queues a batch and returns its id at once; progress arrives through the listeners below. */
   startBatch: (paths: string[], settings: ConvertSettings, output: OutputSettings) =>

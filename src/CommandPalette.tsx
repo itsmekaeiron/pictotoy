@@ -4,6 +4,7 @@ import { BookmarkPlus, CornerDownLeft, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
+import { LOOKS, SEASONS } from "./looks";
 import { useSpring } from "./motion";
 import { isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
 import type { ConvertSettings, UpscaleSettings } from "./ipc";
@@ -131,6 +132,14 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
         keywords: "privacy location metadata",
       });
     add("Settings", "verify", settings.verify ? "Don't verify output" : "Verify output after saving", () => set({ verify: !settings.verify }));
+    if (settings.look) add("Looks", "look-off", "Remove the look", () => set({ look: null }), { keywords: "filter color grade none original season" });
+    for (const l of LOOKS) {
+      if (settings.look?.id === l.id) continue;
+      const season = SEASONS.find((x) => x.id === l.season)!;
+      add("Looks", `look-${l.id}`, `Look: ${l.name} ${l.kanji} (${l.meaning})`, () => set({ look: { id: l.id, strength: settings.look?.strength ?? 100 } }), {
+        keywords: `filter color grade season japan ${season.name} ${season.kanji} ${l.description}`,
+      });
+    }
     const model = s.upscaler?.available ? "photo" : "lanczos";
     const upscaleTo = (factor: UpscaleSettings["factor"]) => () =>
       set({ upscale: { factor, model: settings.upscale?.model ?? model, denoise: settings.upscale?.denoise ?? 100 } });

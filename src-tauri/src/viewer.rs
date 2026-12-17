@@ -194,21 +194,27 @@ impl Views {
     }
 }
 
-/// The source as the conversion will see it: upscaled when the settings say so. The last
-/// upscale is kept, so changing only the format or quality doesn't upscale again.
+/// The source as the conversion will see it: with the look applied and upscaled when the
+/// settings say so. The last result is kept, so changing only the format or quality doesn't
+/// grade or upscale again.
 fn upscaled(path: &Path, decoded: Decoded, s: &ConvertSettings) -> Result<Decoded> {
     type Last = Option<(String, Arc<Decoded>)>;
     static LAST: Mutex<Last> = Mutex::new(None);
-    if s.upscale.is_none() && s.max_edge.is_none() {
+    let look = s.look.filter(|l| l.strength > 0);
+    if look.is_none() && s.upscale.is_none() && s.max_edge.is_none() {
         return Ok(decoded);
     }
     let keeps_animation = registry::spec(s.format).animation;
-    let key = format!("{}|{:?}|{:?}|{:?}|{keeps_animation}", path.display(), modified(path), s.upscale, s.max_edge);
+    let key = format!("{}|{:?}|{:?}|{:?}|{:?}|{keeps_animation}", path.display(), modified(path), look, s.upscale, s.max_edge);
     if let Some((k, d)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if *k == key {
             return Ok(Decoded::clone(d));
         }
     }
+    let decoded = match look {
+        Some(look) => crate::looks::apply(decoded, &look)?,
+        None => decoded,
+    };
     let up = crate::upscale::apply_all(decoded, s.upscale.as_ref(), s.max_edge, keeps_animation, &|_| Ok(()))?;
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::new(up.clone())));
     Ok(up)
@@ -446,6 +452,7 @@ mod tests {
             strip_gps: true,
             background: [255, 255, 255],
             verify: false,
+            look: None,
             upscale: None,
             max_edge: None,
         };

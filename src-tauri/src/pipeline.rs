@@ -1,8 +1,8 @@
-//! decode → plan → upscale → prepare → encode → write → verify.
+//! decode → plan → look → upscale → prepare → encode → write → verify.
 //!
 //! The pixel buffer stays at the source's precision end to end. Values are only touched when
 //! the target genuinely can't hold them (alpha in JPEG, 16-bit in an 8-bit format) or when the
-//! user asks for upscaling, and the planner announces every such change before the conversion
+//! user asks for a look or upscaling, and the planner announces every such change before the conversion
 //! runs.
 
 use std::{
@@ -20,6 +20,7 @@ use crate::{
     codecs::{self, Decoded, SourceInfo},
     color,
     error::{Error, Result},
+    looks::{self, LookSettings},
     metadata::{self, Metadata, MetadataSummary},
     registry::{self, FormatId},
     upscale::{self, UpscaleSettings},
@@ -38,6 +39,9 @@ pub struct ConvertSettings {
     /// Background for formats without alpha (JPEG), sRGB 8-bit.
     pub background: [u8; 3],
     pub verify: bool,
+    /// A seasonal color look, applied first. `None` keeps the colors.
+    #[serde(default)]
+    pub look: Option<LookSettings>,
     /// Upscale before saving. `None` keeps the source's size.
     #[serde(default)]
     pub upscale: Option<UpscaleSettings>,
@@ -348,6 +352,18 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
         ));
     }
 
+    if let Some(look) = s.look.filter(|l| l.strength > 0) {
+        w.push(if looks::supported(info.cicp) {
+            warn(
+                "look",
+                Severity::Info,
+                format!("Look: {} at {}%. Colors and tones are changed on purpose.", look.id.name(), look.strength.min(100)),
+                None,
+            )
+        } else {
+            warn("lookHdr", Severity::Warn, "Looks aren't applied to HDR (PQ/HLG) images yet: the colors are kept as they are.", None)
+        });
+    }
     if let Some(u) = &s.upscale {
         w.extend(plan_upscale(info, u, target));
     }
@@ -994,6 +1010,8 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
 pub enum Stage {
     Reading,
     Decoding,
+    /// Applying a look.
+    Grading,
     Upscaling,
     Encoding,
     Verifying,
@@ -1007,6 +1025,7 @@ impl Stage {
         match (self, upscaling) {
             (Stage::Reading, _) => 0.02,
             (Stage::Decoding, _) => 0.1,
+            (Stage::Grading, _) => 0.12,
             (Stage::Upscaling, _) => 0.15,
             (Stage::Encoding, false) => 0.3,
             (Stage::Encoding, true) => 0.75,
@@ -1021,7 +1040,8 @@ impl Stage {
     pub fn progress_at(self, fraction: f32, upscaling: bool) -> f32 {
         let next = match self {
             Stage::Reading => Stage::Decoding,
-            Stage::Decoding => Stage::Upscaling,
+            Stage::Decoding => Stage::Grading,
+            Stage::Grading => Stage::Upscaling,
             Stage::Upscaling => Stage::Encoding,
             Stage::Encoding => Stage::Verifying,
             Stage::Verifying => Stage::Writing,
@@ -1082,6 +1102,13 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
         });
     };
     let finish = || -> Result<(Vec<u8>, Option<VerifyReport>)> {
+        let decoded = match s.look.filter(|l| l.strength > 0) {
+            Some(look) => {
+                (cx.checkpoint)(Stage::Grading, 0.0)?;
+                looks::apply(decoded, &look)?
+            }
+            None => decoded,
+        };
         let decoded = if s.upscale.is_some() || s.max_edge.is_some() {
             (cx.checkpoint)(Stage::Upscaling, 0.0)?;
             let progress = |f: f32| (cx.checkpoint)(Stage::Upscaling, f);

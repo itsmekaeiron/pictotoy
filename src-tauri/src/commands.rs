@@ -124,6 +124,24 @@ pub async fn preview(path: PathBuf, max_edge: u32) -> Result<Response> {
     .await
 }
 
+/// Previews of every look for the look picker: the original, then each look in order. Packed as
+/// [count: u32] then [length: u32, JPEG bytes] for each, little-endian.
+#[tauri::command]
+pub async fn look_previews(path: PathBuf, edge: u32) -> Result<Response> {
+    blocking(move || {
+        let (_, decoded) = codecs::open(&path)?;
+        let previews = crate::looks::previews(&decoded, edge.clamp(32, 512))?;
+        let mut out = Vec::with_capacity(4 + previews.iter().map(|p| p.len() + 4).sum::<usize>());
+        out.extend_from_slice(&(previews.len() as u32).to_le_bytes());
+        for p in &previews {
+            out.extend_from_slice(&(p.len() as u32).to_le_bytes());
+            out.extend_from_slice(p);
+        }
+        Ok(Response::new(out))
+    })
+    .await
+}
+
 /// Rough peak memory for converting one image, as a multiple of its decoded size. Measured on a
 /// 24 MP RGB8 PNG (debug build, verify on): PNG/TIFF/JPEG ≈ 7×, WebP ≈ 10×, AVIF (aom) ≈ 13×.
 /// Rounded up so the scheduler errs toward fewer parallel jobs, never toward swapping.

@@ -132,6 +132,7 @@ fn settings(format: FormatId, lossless: bool) -> ConvertSettings {
         verify: true,
         upscale: None,
         max_edge: None,
+        look: None,
     }
 }
 

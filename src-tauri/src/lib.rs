@@ -4,6 +4,7 @@ pub mod color;
 pub mod commands;
 pub mod error;
 pub mod jobs;
+pub mod looks;
 pub mod metadata;
 pub mod pipeline;
 pub mod preview;
@@ -39,6 +40,7 @@ pub fn run() {
             commands::inspect,
             commands::plan,
             commands::preview,
+            commands::look_previews,
             commands::start_batch,
             commands::pause_batch,
             commands::resume_batch,

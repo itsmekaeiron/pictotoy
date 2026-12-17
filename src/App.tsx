@@ -40,6 +40,7 @@ import {
   type ConvertSettings,
   type FormatEntry,
   type Inspection,
+  type LookSettings,
   type ResultStats,
   type Stage,
   type UpscaleModel,
@@ -50,6 +51,7 @@ import {
 import { AboutDialog } from "./AboutDialog";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { springs, useSpring } from "./motion";
+import { LOOKS, SEASONS, currentSeason, lookById, type SeasonId } from "./looks";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { isActive, isPending, isRunnable, pageOf, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
@@ -251,7 +253,7 @@ function Segmented<T extends string | number | boolean>({
   onChange,
 }: {
   label: string;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; ariaLabel?: string }[];
   value: T;
   onChange: (value: T) => void;
 }) {
@@ -276,6 +278,8 @@ function Segmented<T extends string | number | boolean>({
           type="button"
           role="radio"
           aria-checked={option.value === value}
+          aria-label={option.ariaLabel}
+          title={option.ariaLabel}
           tabIndex={i === (current < 0 ? 0 : current) ? 0 : -1}
           className={option.value === value ? "is-active" : ""}
           onClick={() => onChange(option.value)}
@@ -322,6 +326,7 @@ function ProgressBar({ value, label, muted }: { value: number; label: string; mu
 const STAGE_LABEL: Record<Stage, string> = {
   reading: "Reading",
   decoding: "Decoding",
+  grading: "Applying look",
   upscaling: "Upscaling",
   encoding: "Encoding",
   verifying: "Verifying",
@@ -596,12 +601,13 @@ function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: 
   if (!s) return `${formatName} ${mode}`;
   const fidelity = s.identical ? "identical pixels" : s.psnr !== null ? `${s.psnr.toFixed(1)} dB` : "";
   const size = s.bytes !== null ? `about ${formatBytes(s.bytes)}` : null;
-  // Upscaled pixels differ from the source by design; fidelity compares against the upscaled image.
+  // A look and upscaling change pixels by design; fidelity compares against the adjusted image.
+  const look = settings.look && settings.look.strength > 0 ? `${lookById(settings.look.id).name} look` : null;
   const upscaled = settings.upscale ? `Upscaled ${settings.upscale.factor}×` : null;
   const resized = settings.maxEdge !== null && after.view.width !== (item.inspection?.info.width ?? 0) * (settings.upscale?.factor ?? 1) ? `${after.view.width} × ${after.view.height}` : null;
-  const changed = upscaled || resized;
-  const vs = changed && fidelity ? `${fidelity} vs. ${upscaled ? "upscaled" : "resized"}` : fidelity;
-  return [upscaled, resized, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
+  const changed = look || upscaled || resized;
+  const vs = changed && fidelity ? `${fidelity} vs. ${upscaled ? "upscaled" : resized ? "resized" : "graded"}` : fidelity;
+  return [look, upscaled, resized, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
 }
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
@@ -1098,6 +1104,8 @@ function Inspector() {
           )}
         </section>
 
+        <LookSection />
+
         <SizeSection />
 
         <UpscaleSection />
@@ -1579,6 +1587,137 @@ function PresetSection() {
 }
 
 const SIZE_CHOICES = [1080, 2048, 3840] as const;
+
+/** Look previews per image path (object URLs), kept for the last few images. */
+const lookPreviewCache = new Map<string, string[]>();
+const LOOK_PREVIEW_EDGE = 280;
+
+function useLookPreviews(path: string | null) {
+  const [urls, setUrls] = useState<string[] | null>(() => (path && lookPreviewCache.get(path)) || null);
+  useEffect(() => {
+    if (!path) return setUrls(null);
+    const cached = lookPreviewCache.get(path);
+    if (cached) return setUrls(cached);
+    let live = true;
+    setUrls(null);
+    ipc.lookPreviews(path, LOOK_PREVIEW_EDGE).then(
+      (next) => {
+        lookPreviewCache.set(path, next);
+        if (lookPreviewCache.size > 6) {
+          const [oldest, old] = lookPreviewCache.entries().next().value!;
+          lookPreviewCache.delete(oldest);
+          old.forEach((u) => URL.revokeObjectURL(u));
+        }
+        if (live) setUrls(next);
+      },
+      () => live && setUrls(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [path]);
+  return urls;
+}
+
+function LookSection() {
+  const look = useWorkspaceStore((s) => s.settings.look);
+  const selected = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
+  const updateSettings = useWorkspaceStore((s) => s.updateSettings);
+  // Turning the look off and on again restores it; the first time, it opens on today's season.
+  const last = useRef<LookSettings>({ id: LOOKS.find((l) => l.season === currentSeason())!.id, strength: 100 });
+  const [season, setSeason] = useState<SeasonId>(look ? lookById(look.id).season : currentSeason());
+  useEffect(() => {
+    if (look) setSeason(lookById(look.id).season);
+  }, [look?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const previews = useLookPreviews(look && selected?.inspection ? selected.path : null);
+  const hdr = selected?.warnings.some((w) => w.kind === "lookHdr") ?? false;
+
+  const toggle = (on: boolean) => {
+    if (on) updateSettings({ look: last.current });
+    else {
+      if (look) last.current = look;
+      updateSettings({ look: null });
+    }
+  };
+  const current = look ? lookById(look.id) : null;
+  const shownSeason = SEASONS.find((s) => s.id === season)!;
+
+  return (
+    <section className="setting-section" aria-label="Look">
+      <p className="field-label">Look</p>
+      <Toggle checked={look !== null} onChange={toggle} label="Apply a seasonal look" />
+      {look && current && (
+        <>
+          <Segmented
+            label="Season"
+            options={SEASONS.map((s) => ({ value: s.id, label: s.kanji, ariaLabel: s.name }))}
+            value={season}
+            onChange={setSeason}
+          />
+          <p className="look-season">
+            {shownSeason.name} <span className="muted">· {shownSeason.months}</span>
+          </p>
+          <div className="look-grid">
+            {LOOKS.filter((l) => l.season === season).map((l) => {
+              const url = previews?.[LOOKS.indexOf(l) + 1];
+              const active = look.id === l.id;
+              return (
+                <button
+                  key={l.id}
+                  type="button"
+                  className={`look-tile${active ? " is-active" : ""}`}
+                  aria-pressed={active}
+                  aria-label={`${l.name}, ${l.meaning}`}
+                  onClick={() => updateSettings({ look: { ...look, id: l.id } })}
+                >
+                  <span
+                    className="look-thumb"
+                    style={url ? undefined : { background: `linear-gradient(135deg, ${l.swatch[0]}, ${l.swatch[1]} 55%, ${l.swatch[2]})` }}
+                  >
+                    {url && <img src={url} alt="" draggable={false} />}
+                  </span>
+                  <span className="look-name">{l.name}</span>
+                  <span className="look-meaning">
+                    <span className="look-kanji" lang="ja">
+                      {l.kanji}
+                    </span>
+                    {l.meaning}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="field-hint">
+            <strong>{current.name}</strong> ({current.meaning}). {current.description}
+          </p>
+          <div className="quality-control">
+            <div className="setting-row">
+              <label className="field-label" htmlFor="look-strength">
+                Strength
+              </label>
+              <span className="numeric-value">{look.strength}%</span>
+            </div>
+            <input
+              id="look-strength"
+              className="range-input"
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={look.strength}
+              onChange={(e) => updateSettings({ look: { ...look, strength: Number(e.target.value) } })}
+            />
+            <div className="range-labels">
+              <span>Subtle</span>
+              <span>Full</span>
+            </div>
+          </div>
+          {hdr && <p className="field-hint status-warn">HDR images keep their colors: looks aren't applied to PQ/HLG yet.</p>}
+        </>
+      )}
+    </section>
+  );
+}
 
 function SizeSection() {
   const maxEdge = useWorkspaceStore((s) => s.settings.maxEdge);

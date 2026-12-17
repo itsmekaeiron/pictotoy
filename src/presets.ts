@@ -18,6 +18,7 @@ const BASE: ConvertSettings = {
   stripGps: true,
   background: [255, 255, 255],
   verify: true,
+  look: null,
   upscale: null,
   maxEdge: null,
 };
@@ -144,6 +145,7 @@ export function settingsKey(s: ConvertSettings) {
     s.keepMetadata ? s.stripGps : null,
     s.background,
     s.verify,
+    s.look ? [s.look.id, s.look.strength] : null,
     upscale,
     s.maxEdge,
   ]);
