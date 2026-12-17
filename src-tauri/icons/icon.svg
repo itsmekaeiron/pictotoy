@@ -1,24 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3a9c83"/>
-      <stop offset="1" stop-color="#1f5f51"/>
-    </linearGradient>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fdf3dc"/>
-      <stop offset="1" stop-color="#f4dcae"/>
-    </linearGradient>
-    <clipPath id="front"><rect x="318" y="332" width="452" height="452" rx="56"/></clipPath>
-  </defs>
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
-  <!-- back card -->
-  <rect x="254" y="240" width="452" height="452" rx="56" fill="#9fd0c1"/>
-  <!-- front card: a small landscape -->
-  <g clip-path="url(#front)">
-    <rect x="318" y="332" width="452" height="452" fill="url(#sky)"/>
-    <circle cx="644" cy="468" r="58" fill="#f08a3c"/>
-    <path d="M300 720 L470 540 L572 650 L640 590 L800 760 L800 800 L300 800 Z" fill="#287c69"/>
-    <path d="M300 760 L420 680 L560 770 L800 700 L800 800 L300 800 Z" fill="#1d5a4c"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="19 26 87 87" width="1024" height="1024">
+  <!-- The Totoy: pic + totoy. A picture tile with a kid's bowl cut (bangs over the eyes, one uneven snip)
+       and a grin with one square tooth, tilted mid-wobble. The cream keyline keeps the hair visible on dark. -->
+  <g transform="rotate(-8 62 66)">
+    <path d="M50 34H74A24 24 0 0 1 98 58V82A24 24 0 0 1 74 106H50A24 24 0 0 1 26 82V58A24 24 0 0 1 50 34Z" fill="#F5EEE3" stroke="#F5EEE3" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M50 34H74A24 24 0 0 1 98 58V82A24 24 0 0 1 74 106H50A24 24 0 0 1 26 82V58A24 24 0 0 1 50 34Z" fill="#F26A21"/>
+    <path d="M26 60V58A24 24 0 0 1 50 34H74A24 24 0 0 1 98 58V60H75L72.5 64L70 60Z" fill="#1C1A17"/>
+    <path d="M44 72H80C80 82 72 89 62 89C52 89 44 82 44 72Z" fill="#1C1A17"/>
+    <path d="M64 72H71V77Q71 78.5 69.5 78.5H65.5Q64 78.5 64 77Z" fill="#F5EEE3"/>
   </g>
-  <rect x="318" y="332" width="452" height="452" rx="56" fill="none" stroke="#ffffff" stroke-width="20"/>
 </svg>
