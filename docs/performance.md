@@ -58,3 +58,13 @@ while dragging, and the crop is saved when the pointer lifts.
 The one long frame came with the first drag on a photo following the default framing: that
 release gives the photo its own framing, re-plans, and shows a notice. That path was only
 exercised once, so it's an open item; P2 (history) changes the same code and will re-measure it.
+
+## P2: history (release build)
+
+| Measure | Result | Target | Meets |
+| --- | --- | --- | --- |
+| First crop drag on a photo following the default (gives it its own framing, files the entry, shows the notice) | max 12.2 ms, 0 frames over 16 | no frame > 16 | yes |
+| Undo that selects another photo (switch recorded) | 20.6 / 23.7 / 23.7 (n 2) | ≤ 50 | yes |
+| Undo bringing back a removed photo (switch) | 24.0 max (n 4 in total) | ≤ 50 | yes |
+
+The 127 ms frame seen once in P1 on the first drag didn't recur on the same path.

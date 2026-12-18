@@ -21,6 +21,7 @@ import {
   type UiError,
   type Warning,
 } from "./ipc";
+import { changed, entryTitle, record, replay, type Entry, type Snap } from "./history";
 import { deleteCustomPreset, loadCustomPresets, saveCustomPreset, type Preset } from "./presets";
 
 export type ItemStatus =
@@ -93,6 +94,10 @@ export function editsInView(state: { settings: ConvertSettings; items: QueueItem
 
 export type Person = { subject: Subject; on: boolean; /** Drawn by the user rather than detected. */ drawn?: boolean };
 
+/** Whether a photo has anything "Reset this photo" would undo: its own edits, or people chosen by hand. */
+export const hasPhotoEdits = (item: QueueItem | null | undefined) =>
+  !!item && (!!item.own || !!item.people?.some((p) => p.drawn || !p.on));
+
 /** The people to retouch in an item, or null when its faces aren't known yet (they're then detected). */
 export function chosenSubjects(item: QueueItem): Subject[] | null {
   return item.people ? item.people.filter((p) => p.on).map((p) => p.subject) : null;
@@ -103,8 +108,6 @@ export function runKey(settings: ConvertSettings, item: QueueItem) {
   const subjects = settings.retouch ? chosenSubjects(item) : null;
   return JSON.stringify(subjects ? { ...settings, subjects } : settings);
 }
-
-type Snapshot = { items: QueueItem[]; selectedId: string | null };
 
 type WorkspaceStore = {
   formats: FormatEntry[];
@@ -117,7 +120,9 @@ type WorkspaceStore = {
   /** Batches still running in Rust. */
   batchIds: number[];
   paused: boolean;
-  history: Snapshot[];
+  /** Undo history, oldest first; `future` holds what was undone, for redo (newest last). */
+  past: Entry[];
+  future: Entry[];
   /** Compare view on (the canvas shows original | result). */
   compare: boolean;
   paletteOpen: boolean;
@@ -146,18 +151,22 @@ type WorkspaceStore = {
   clearQueue: () => void;
   selectItem: (id: string | null) => void;
   selectAdjacent: (delta: number) => void;
-  /** Call once when a drag reorder starts, so the whole drag is one undo step. */
+  /** Kept for callers; a drag's steps are one history entry anyway. */
   beginReorder: () => void;
   reorder: (items: QueueItem[]) => void;
   moveSelected: (delta: number) => void;
+  /** Undo the last change, anywhere; a change to another photo selects it. */
   undo: () => void;
+  redo: () => void;
+  /** Drop a photo's own look, retouch and framing, and retouch everyone in it again. */
+  resetPhoto: (id: string) => void;
   setFormat: (format: FormatId) => void;
   updateSettings: (patch: Partial<ConvertSettings>) => void;
   updateOutput: (patch: Partial<OutputSettings>) => void;
   /** Change the look, retouch or frame: the selected photo's own if it has one, otherwise the default. */
-  setEdit: (patch: Partial<Pick<ConvertSettings, "look" | "retouch" | "frame">>) => void;
+  setEdit: (patch: Partial<Pick<ConvertSettings, "look" | "retouch" | "frame">>, label?: string) => void;
   /** Give one photo this frame as its own (placing a crop by hand is always about one photo). */
-  setOwnFrame: (id: string, frame: FrameSettings | null) => void;
+  setOwnFrame: (id: string, frame: FrameSettings | null, label?: string) => void;
   /** Put a photo's framing back as it was (`own` undefined: it follows the default again). */
   restoreFrame: (id: string, own: FrameSettings | null | undefined, fallback: FrameSettings | null) => void;
   /** Give a photo its own look or retouch (starting from the default), or return it to the default. */
@@ -215,16 +224,59 @@ function readUpdatePrefs(): UpdatePrefs {
 function writeUpdatePrefs(prefs: UpdatePrefs) {
   localStorage.setItem(UPDATE_KEY, JSON.stringify(prefs));
 }
-const HISTORY_LIMIT = 50;
-
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
   const patchItem = (id: string, patch: Partial<QueueItem>) =>
     set((state) => ({ items: state.items.map((item) => (item.id === id ? { ...item, ...patch } : item)) }));
 
-  const remember = () =>
+  // ---- history ----
+  let entryId = 0;
+  const snap = (): Snap => {
+    const s = get();
+    return { items: s.items, settings: s.settings, selectedId: s.selectedId };
+  };
+  /**
+   * Make a change and file it in the history. `photo` is the photo it's about ("all" for the
+   * defaults every photo follows, null for the queue as a whole). Steps sharing `merge` in quick
+   * succession (a slider drag) become one entry.
+   */
+  const change = (label: string, photo: QueueItem | "all" | null | undefined, mutate: () => void, merge?: string) => {
+    const before = snap();
+    mutate();
+    const after = snap();
+    if (!changed(before, after)) return;
+    const photoId = photo && photo !== "all" ? photo.id : null;
+    const photoName = photo === "all" ? "all photos" : photo ? photo.name : null;
     set((state) => ({
-      history: [...state.history.slice(-(HISTORY_LIMIT - 1)), { items: state.items, selectedId: state.selectedId }],
+      past: record(state.past, { label, photoId, photoName, before, after, time: Date.now(), mergeKey: merge && `${merge}|${photoId}` }, ++entryId),
+      future: [],
     }));
+  };
+  const revive = (item: QueueItem): QueueItem =>
+    isActive(item) ? { ...item, status: "cancelled", progress: undefined, stage: undefined } : item;
+  const step = (undo: boolean) => {
+    const { past, future } = get();
+    const entry = undo ? past[past.length - 1] : future[future.length - 1];
+    if (!entry) return;
+    const [from, to] = undo ? [entry.after, entry.before] : [entry.before, entry.after];
+    const { items, settings, removed } = replay(snap(), from, to, revive);
+    cancelItems(removed);
+    const has = (id: string | null) => !!id && items.some((i) => i.id === id);
+    const current = get().selectedId;
+    const selectedId = has(entry.photoId) ? entry.photoId : has(current) ? current : has(to.selectedId) ? to.selectedId : (items[0]?.id ?? null);
+    if (selectedId !== current) perf.switchStarted();
+    set({
+      items,
+      settings,
+      selectedId,
+      past: undo ? past.slice(0, -1) : [...past, entry],
+      future: undo ? [...future, entry] : future.slice(0, -1),
+    });
+    void replan();
+    get().notify(`${undo ? "Undid" : "Redid"} ${entryTitle(entry)}`, {
+      label: undo ? "Redo" : "Undo",
+      run: () => (undo ? get().redo() : get().undo()),
+    });
+  };
 
   /** Ask Rust what each inspected item would lose with the current settings. */
   let planSeq = 0;
@@ -385,7 +437,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     output: { dir: null, template: "{name}", conflict: "rename" },
     batchIds: [],
     paused: false,
-    history: [],
+    past: [],
+    future: [],
     compare: false,
     paletteOpen: false,
     customPresets: loadCustomPresets(),
@@ -437,7 +490,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
     applySettings: (settings) => {
       // Presets are about the file; the framing stays.
-      set((state) => ({ settings: { ...settings, frame: state.settings.frame } }));
+      change("Preset", null, () => set((state) => ({ settings: { ...settings, frame: state.settings.frame } })));
       void replan();
     },
 
@@ -497,8 +550,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
         .filter((path) => !known.has(path))
         .map((path) => ({ id: crypto.randomUUID(), path, name: basename(path), status: "inspecting", warnings: [] }));
       if (additions.length === 0) return;
-      remember();
-      set((state) => ({ items: [...state.items, ...additions], selectedId: state.selectedId ?? additions[0].id }));
+      change(additions.length === 1 ? "Add" : `Add ${additions.length} photos`, additions.length === 1 ? additions[0] : null, () =>
+        set((state) => ({ items: [...state.items, ...additions], selectedId: state.selectedId ?? additions[0].id })),
+      );
 
       // Inspect a few at a time so a large folder doesn't flood the decoder threads.
       const queue = [...additions];
@@ -521,75 +575,96 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       await replan();
     },
 
-    setEdit: (patch) => {
+    setEdit: (patch, label) => {
       // Framing redraws the same view, so there's no new preview to time.
       if (Object.keys(patch).some((k) => k !== "frame")) perf.editStarted();
       const { items, selectedId } = get();
       const selected = items.find((i) => i.id === selectedId);
       const ownPatch: OwnEdits = {};
       const defaults: Partial<ConvertSettings> = {};
-      for (const key of Object.keys(patch) as EditKey[]) {
+      const keys = Object.keys(patch) as EditKey[];
+      for (const key of keys) {
         if (hasOwn(selected, key)) ownPatch[key] = patch[key] as never;
         else defaults[key] = patch[key] as never;
       }
-      if (Object.keys(ownPatch).length > 0) {
-        set((state) => ({
-          items: state.items.map((i) => (i.id === selectedId ? { ...i, own: { ...i.own, ...ownPatch } } : i)),
-        }));
-      }
-      if (Object.keys(defaults).length > 0) set((state) => ({ settings: { ...state.settings, ...defaults } }));
+      const name = label ?? ({ look: "Look", retouch: "Retouch", frame: "Frame" } as const)[keys[0]];
+      const own = Object.keys(ownPatch).length > 0;
+      change(
+        name,
+        own ? selected : "all",
+        () => {
+          if (own) {
+            set((state) => ({
+              items: state.items.map((i) => (i.id === selectedId ? { ...i, own: { ...i.own, ...ownPatch } } : i)),
+            }));
+          }
+          if (Object.keys(defaults).length > 0) set((state) => ({ settings: { ...state.settings, ...defaults } }));
+        },
+        `edit:${name}`,
+      );
       clearTimeout(replanTimer);
       replanTimer = setTimeout(() => void replan(), 120);
     },
 
-    setOwnFrame: (id, frame) => {
-      set((state) => ({ items: state.items.map((i) => (i.id === id ? { ...i, own: { ...i.own, frame } } : i)) }));
+    setOwnFrame: (id, frame, label = "Crop") => {
+      change(
+        label,
+        get().items.find((i) => i.id === id),
+        () => set((state) => ({ items: state.items.map((i) => (i.id === id ? { ...i, own: { ...i.own, frame } } : i)) })),
+        `frame:${label}`,
+      );
       clearTimeout(replanTimer);
       replanTimer = setTimeout(() => void replan(), 120);
     },
 
     restoreFrame: (id, own, fallback) => {
-      set((state) => ({
-        settings: { ...state.settings, frame: fallback },
-        items: state.items.map((i) => {
-          if (i.id !== id) return i;
-          const next: OwnEdits = { ...i.own };
-          if (own === undefined) delete next.frame;
-          else next.frame = own;
-          return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
-        }),
-      }));
+      change("Cancel framing", get().items.find((i) => i.id === id), () =>
+        set((state) => ({
+          settings: { ...state.settings, frame: fallback },
+          items: state.items.map((i) => {
+            if (i.id !== id) return i;
+            const next: OwnEdits = { ...i.own };
+            if (own === undefined) delete next.frame;
+            else next.frame = own;
+            return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
+          }),
+        })),
+      );
       void replan();
     },
 
     setOwn: (id, key, own) => {
-      remember();
-      set((state) => ({
-        items: state.items.map((i) => {
-          if (i.id !== id) return i;
-          const next: OwnEdits = { ...i.own };
-          if (own) next[key] = state.settings[key] as never;
-          else delete next[key];
-          return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
-        }),
-      }));
+      const noun = { look: "look", retouch: "retouch", frame: "framing" }[key];
+      change(own ? `Own ${noun}` : `Shared ${noun}`, get().items.find((i) => i.id === id), () =>
+        set((state) => ({
+          items: state.items.map((i) => {
+            if (i.id !== id) return i;
+            const next: OwnEdits = { ...i.own };
+            if (own) next[key] = state.settings[key] as never;
+            else delete next[key];
+            return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
+          }),
+        })),
+      );
       void replan();
     },
 
     useForAll: (id, key) => {
       const item = get().items.find((i) => i.id === id);
       if (!item || !hasOwn(item, key)) return;
-      remember();
       const mine = item.own![key];
-      set((state) => ({
-        settings: { ...state.settings, [key]: mine },
-        items: state.items.map((i) => {
-          if (i.id !== id) return i;
-          const next: OwnEdits = { ...i.own };
-          delete next[key];
-          return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
-        }),
-      }));
+      const noun = { look: "Look", retouch: "Retouch", frame: "Framing" }[key];
+      change(`${noun} for all photos`, item, () =>
+        set((state) => ({
+          settings: { ...state.settings, [key]: mine },
+          items: state.items.map((i) => {
+            if (i.id !== id) return i;
+            const next: OwnEdits = { ...i.own };
+            delete next[key];
+            return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
+          }),
+        })),
+      );
       void replan();
     },
 
@@ -611,41 +686,48 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
     choosePerson: (id, index, on) => {
       perf.editStarted();
-      set((state) => ({
-        items: state.items.map((i) =>
-          i.id === id && i.people ? { ...i, people: i.people.map((p, n) => (index === null || n === index ? { ...p, on } : p)) } : i,
-        ),
-      }));
+      const label = index === null ? (on ? "Retouch everyone" : "Retouch no one") : on ? `Retouch person ${index + 1}` : `Leave out person ${index + 1}`;
+      change(label, get().items.find((i) => i.id === id), () =>
+        set((state) => ({
+          items: state.items.map((i) =>
+            i.id === id && i.people ? { ...i, people: i.people.map((p, n) => (index === null || n === index ? { ...p, on } : p)) } : i,
+          ),
+        })),
+      );
     },
 
     addPerson: (id, subject) =>
-      set((state) => ({
-        items: state.items.map((i) => (i.id === id ? { ...i, people: [...(i.people ?? []), { subject, on: true, drawn: true }] } : i)),
-      })),
+      change("Add a face", get().items.find((i) => i.id === id), () =>
+        set((state) => ({
+          items: state.items.map((i) => (i.id === id ? { ...i, people: [...(i.people ?? []), { subject, on: true, drawn: true }] } : i)),
+        })),
+      ),
 
     removePerson: (id, index) =>
-      set((state) => ({
-        items: state.items.map((i) => (i.id === id && i.people ? { ...i, people: i.people.filter((_, n) => n !== index) } : i)),
-      })),
+      change("Remove a face", get().items.find((i) => i.id === id), () =>
+        set((state) => ({
+          items: state.items.map((i) => (i.id === id && i.people ? { ...i, people: i.people.filter((_, n) => n !== index) } : i)),
+        })),
+      ),
 
     removeItem: (id) => {
       const item = get().items.find((queued) => queued.id === id);
       if (!item) return;
       cancelItems([item]);
-      remember();
-      set((state) => {
-        const index = state.items.findIndex((queued) => queued.id === id);
-        const items = state.items.filter((queued) => queued.id !== id);
-        const next = items[Math.min(index, items.length - 1)];
-        return { items, selectedId: state.selectedId === id ? (next?.id ?? null) : state.selectedId };
-      });
+      change("Remove", item, () =>
+        set((state) => {
+          const index = state.items.findIndex((queued) => queued.id === id);
+          const items = state.items.filter((queued) => queued.id !== id);
+          const next = items[Math.min(index, items.length - 1)];
+          return { items, selectedId: state.selectedId === id ? (next?.id ?? null) : state.selectedId };
+        }),
+      );
     },
 
     clearQueue: () => {
       if (get().items.length === 0) return;
       cancelItems(get().items);
-      remember();
-      set({ items: [], selectedId: null });
+      change("Clear the queue", null, () => set({ items: [], selectedId: null }));
     },
 
     selectItem: (selectedId) => {
@@ -662,38 +744,37 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       set({ selectedId: items[next].id });
     },
 
-    beginReorder: remember,
+    beginReorder: () => {},
 
-    reorder: (items) => set({ items }),
+    reorder: (items) => change("Reorder", null, () => set({ items }), "reorder"),
 
     moveSelected: (delta) => {
       const { items, selectedId } = get();
       const index = items.findIndex((item) => item.id === selectedId);
       const target = index + delta;
       if (index < 0 || target < 0 || target >= items.length) return;
-      remember();
       const next = [...items];
       [next[index], next[target]] = [next[target], next[index]];
-      set({ items: next });
+      change("Move", items[index], () => set({ items: next }), "move");
     },
 
-    undo: () => {
-      const { history, items: current } = get();
-      const snapshot = history[history.length - 1];
-      if (!snapshot) return;
-      // Items still in the queue keep their live state; restored ones that were converting when
-      // removed were cancelled then.
-      const live = new Map(current.map((item) => [item.id, item]));
-      const items = snapshot.items.map(
-        (item) =>
-          live.get(item.id) ??
-          (isActive(item) ? { ...item, status: "cancelled" as const, progress: undefined, stage: undefined } : item),
+    undo: () => step(true),
+
+    redo: () => step(false),
+
+    resetPhoto: (id) => {
+      const item = get().items.find((i) => i.id === id);
+      if (!item) return;
+      perf.editStarted();
+      change("Reset", item, () =>
+        set((state) => ({
+          items: state.items.map((i) =>
+            i.id === id
+              ? { ...i, own: undefined, people: i.people?.some((p) => p.drawn || !p.on) ? i.people.filter((p) => !p.drawn).map((p) => ({ ...p, on: true })) : i.people }
+              : i,
+          ),
+        })),
       );
-      set({
-        items,
-        history: history.slice(0, -1),
-        selectedId: items.some((item) => item.id === snapshot.selectedId) ? snapshot.selectedId : (items[0]?.id ?? null),
-      });
       void replan();
     },
 
@@ -701,14 +782,28 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       const spec = get().formats.find((entry) => entry.id === format);
       if (!spec) return;
       // Switching format resets compression to that format's lossless-first defaults.
-      set((state) => ({
-        settings: { ...state.settings, format, lossless: spec.defaultLossless, quality: spec.defaultQuality },
-      }));
+      change(`Format: ${spec.name}`, null, () =>
+        set((state) => ({
+          settings: { ...state.settings, format, lossless: spec.defaultLossless, quality: spec.defaultQuality },
+        })),
+      );
       void replan();
     },
 
     updateSettings: (patch) => {
-      set((state) => ({ settings: { ...state.settings, ...patch } }));
+      const key = Object.keys(patch)[0] as keyof ConvertSettings;
+      const names: Partial<Record<keyof ConvertSettings, string>> = {
+        lossless: "Compression",
+        quality: "Quality",
+        keepMetadata: "Metadata",
+        stripGps: "GPS location",
+        background: "Background",
+        verify: "Verify",
+        upscale: "Upscale",
+        maxEdge: "Size",
+      };
+      const label = names[key] ?? "Settings";
+      change(label, null, () => set((state) => ({ settings: { ...state.settings, ...patch } })), `setting:${label}`);
       // Sliders change settings on every step: plan once they settle.
       clearTimeout(replanTimer);
       replanTimer = setTimeout(() => void replan(), 120);

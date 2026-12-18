@@ -24,12 +24,14 @@ import {
   Loader2,
   Palette,
   Pause,
+  Redo2,
   Play,
   ScanFace,
   RotateCcw,
   SlidersHorizontal,
   Square,
   Trash2,
+  Undo2,
   X,
   ZoomIn,
   ZoomOut,
@@ -61,7 +63,8 @@ import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./C
 import { springs, useSpring } from "./motion";
 import { PerfOverlay } from "./PerfOverlay";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
-import { chosenSubjects, editsInView, hasOwn, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
+import { entryTitle } from "./history";
+import { chosenSubjects, editsInView, hasOwn, hasPhotoEdits, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
 import { viewerControls } from "./viewer/controls";
 import { displaySpace } from "./viewer/tiles";
@@ -170,6 +173,9 @@ function App() {
       } else if (mod && key === "z" && !event.shiftKey) {
         event.preventDefault();
         store.undo();
+      } else if (mod && ((key === "z" && event.shiftKey) || key === "y")) {
+        event.preventDefault();
+        store.redo();
       } else if ((event.key === "Delete" || event.key === "Backspace") && store.selectedId) {
         event.preventDefault();
         store.removeItem(store.selectedId);
@@ -453,6 +459,9 @@ function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number
               Move down
             </MenuItem>
             <ContextMenu.Separator className="menu-separator" />
+            <MenuItem onSelect={() => useWorkspaceStore.getState().resetPhoto(item.id)} disabled={!hasPhotoEdits(item)}>
+              Reset this photo
+            </MenuItem>
             <MenuItem onSelect={() => removeItem(item.id)} shortcut="Delete">
               {active ? "Cancel and remove" : "Remove from queue"}
             </MenuItem>
@@ -593,6 +602,30 @@ function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: 
   const changed = look || retouched || upscaled || resized;
   const vs = changed && fidelity ? `${fidelity} vs. ${upscaled ? "upscaled" : framed ? "framed" : resized ? "resized" : "edited"}` : fidelity;
   return [retouched, framed, look, upscaled, resized, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
+}
+
+/** Undo and redo, each naming what it would change. */
+function HistoryButtons() {
+  const last = useWorkspaceStore((s) => s.past[s.past.length - 1]);
+  const next = useWorkspaceStore((s) => s.future[s.future.length - 1]);
+  const undo = useWorkspaceStore((s) => s.undo);
+  const redo = useWorkspaceStore((s) => s.redo);
+  const undoLabel = last ? `Undo ${entryTitle(last)} (${MOD}Z)` : "Nothing to undo";
+  const redoLabel = next ? `Redo ${entryTitle(next)} (${MOD}Shift+Z)` : "Nothing to redo";
+  return (
+    <>
+      <Hint label={undoLabel}>
+        <button type="button" className="tool-button" aria-label={undoLabel} disabled={!last} onClick={undo}>
+          <Undo2 size={16} aria-hidden="true" />
+        </button>
+      </Hint>
+      <Hint label={redoLabel}>
+        <button type="button" className="tool-button" aria-label={redoLabel} disabled={!next} onClick={redo}>
+          <Redo2 size={16} aria-hidden="true" />
+        </button>
+      </Hint>
+    </>
+  );
 }
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
@@ -806,6 +839,8 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
           )}
         </div>
         <div className="preview-tools">
+          <HistoryButtons />
+          <span className="toolbar-divider" aria-hidden="true" />
           <Hint label="Compare with the result (Space)">
             <button
               type="button"

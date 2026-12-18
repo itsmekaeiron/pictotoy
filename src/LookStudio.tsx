@@ -99,11 +99,11 @@ export function LookPanel() {
   const choose = (id: LookId | null) => {
     if ((look?.id ?? null) === id && !(id === "custom" && look?.recipe)) return;
     const previous = look;
-    updateSettings({ look: id ? { id, strength: look?.strength || lastStrength.current, recipe: null } : null });
+    updateSettings({ look: id ? { id, strength: look?.strength || lastStrength.current, recipe: null } : null }, id ? `Look: ${lookById(id).name}` : "No look");
     if (previous?.recipe && previous.id !== id) {
       notify(`Your changes to ${lookById(previous.id).name} were replaced.`, {
         label: "Undo",
-        run: () => useWorkspaceStore.getState().setEdit({ look: previous }),
+        run: () => useWorkspaceStore.getState().undo(),
       });
     }
   };
@@ -141,7 +141,7 @@ export function LookPanel() {
           )}
         </div>
         {look ? (
-          <Strength look={look} onChange={(strength) => updateSettings({ look: { ...look, strength } })} />
+          <Strength look={look} onChange={(strength) => updateSettings({ look: { ...look, strength } }, "Look strength")} />
         ) : (
           <p className="field-hint">Pick a look below, or open Adjust to build your own from the original.</p>
         )}
@@ -363,7 +363,7 @@ function Adjust({ look, recipes }: { look: LookSettings | null; recipes: Recipe[
     const next: Recipe = structuredClone(recipe);
     change(next);
     const strength = look?.strength || 100;
-    updateSettings({ look: { id, strength, recipe: sameRecipe(next, base) ? null : next } });
+    updateSettings({ look: { id, strength, recipe: sameRecipe(next, base) ? null : next } }, "Adjust look");
   };
   const set = <K extends keyof Recipe>(key: K) => (v: Recipe[K]) => edit((r) => void (r[key] = v));
 
@@ -383,7 +383,7 @@ function Adjust({ look, recipes }: { look: LookSettings | null; recipes: Recipe[
           )}
         </p>
         {edited && (
-          <button type="button" className="text-button" onClick={() => updateSettings({ look: look ? { ...look, recipe: null } : null })}>
+          <button type="button" className="text-button" onClick={() => updateSettings({ look: look ? { ...look, recipe: null } : null }, "Reset adjustments")}>
             <RotateCcw size={13} aria-hidden="true" />
             {look && look.id !== "custom" ? `Reset to ${name}` : "Reset all"}
           </button>

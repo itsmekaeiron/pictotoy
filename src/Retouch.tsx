@@ -109,7 +109,7 @@ export function RetouchPanel() {
     if (selected?.inspection && !selected.people && !selected.detecting) void detectFaces(selected.id);
   }, [selected?.id, selected?.inspection, selected?.people, selected?.detecting, detectFaces]);
 
-  const set = (patch: Partial<RetouchSettings>) => retouch && updateSettings({ retouch: { ...retouch, ...patch } });
+  const set = (patch: Partial<RetouchSettings>) => retouch && updateSettings({ retouch: { ...retouch, ...patch } }, "Adjust retouch");
   const style = retouch ? styleOf(retouch) : null;
   const unsupported = selected?.warnings.find((w) => w.kind === "retouchHdr" || w.kind === "retouchAnimated");
 
@@ -129,7 +129,7 @@ export function RetouchPanel() {
         <Toggle
           label="Retouch skin"
           checked={retouch !== null}
-          onChange={(on) => updateSettings({ retouch: on ? last.current : null })}
+          onChange={(on) => updateSettings({ retouch: on ? last.current : null }, on ? "Retouch on" : "Retouch off")}
         />
         {unsupported && retouch && <p className="field-hint status-warn">{unsupported.message}</p>}
       </section>
@@ -148,7 +148,7 @@ export function RetouchPanel() {
             value={style ?? "natural"}
             onChange={(id) => {
               const st = RETOUCH_STYLES.find((s) => s.id === id);
-              if (st) updateSettings({ retouch: st.settings });
+              if (st) updateSettings({ retouch: st.settings }, `Retouch: ${st.label}`);
             }}
           />
           <div className="retouch-controls">

@@ -102,7 +102,7 @@ export function FramePanel() {
     if (item?.inspection && !item.people && !item.detecting && f.anchor === "faces") void detectFaces(item.id);
   }, [item?.id, item?.inspection, item?.people, item?.detecting, f.anchor, detectFaces]);
 
-  const change = (next: FrameSettings) => setEdit({ frame: tidy(next) });
+  const change = (next: FrameSettings, label: string) => setEdit({ frame: tidy(next) }, label);
   const placement = useMemo(() => (info ? resolve(f, info.width, info.height, frameFaces(item)) : null), [f, info, item]);
   const leave = () => {
     const back = useInspectorTab.getState().back;
@@ -138,10 +138,10 @@ export function FramePanel() {
         leave();
       } else if (key === "r") {
         stop();
-        change(turnFrame(f, !e.shiftKey));
+        change(turnFrame(f, !e.shiftKey), e.shiftKey ? "Turn left" : "Turn right");
       } else if (key === "x") {
         stop();
-        if (f.aspect) change({ ...f, aspect: [f.aspect[1], f.aspect[0]], crop: null });
+        if (f.aspect) change({ ...f, aspect: [f.aspect[1], f.aspect[0]], crop: null }, "Swap crop shape");
       } else if (e.key.startsWith("Arrow") && placement && item && !target.closest("[role=radio], [role=slider], [role=tab]")) {
         stop();
         const step = e.shiftKey ? 10 : 1;
@@ -150,7 +150,7 @@ export function FramePanel() {
         const canvas = new FrameCanvas(tw, th, placement.angle);
         const r = placement.rect;
         const [x, y, w, h] = canvas.toward(r, [r[0] + dx, r[1] + dy, r[2], r[3]]);
-        useWorkspaceStore.getState().setOwnFrame(item.id, { ...f, crop: { x: x / tw, y: y / th, w: w / tw, h: h / th } });
+        useWorkspaceStore.getState().setOwnFrame(item.id, { ...f, crop: { x: x / tw, y: y / th, w: w / tw, h: h / th } }, "Move crop");
       }
     };
     window.addEventListener("keydown", onKey, true);
@@ -168,9 +168,10 @@ export function FramePanel() {
   const portrait = f.aspect && f.aspect[0] !== f.aspect[1] ? f.aspect[1] > f.aspect[0] : turnedPortrait;
   const oriented = ([p, q]: [number, number]): [number, number] => (portrait ? [Math.min(p, q), Math.max(p, q)] : [Math.max(p, q), Math.min(p, q)]);
   const chooseShape = (a: (typeof ASPECTS)[number]) => {
-    if (a.free) change({ ...f, aspect: null, free: true });
-    else if (!a.aspect) change({ ...f, aspect: null, free: false, crop: null });
-    else change({ ...f, aspect: oriented(a.aspect), free: false, crop: null });
+    const label = `Crop ${a.aspect ? oriented(a.aspect).join(":") : a.label.toLowerCase()}`;
+    if (a.free) change({ ...f, aspect: null, free: true }, label);
+    else if (!a.aspect) change({ ...f, aspect: null, free: false, crop: null }, label);
+    else change({ ...f, aspect: oriented(a.aspect), free: false, crop: null }, label);
   };
   const warnings = item.warnings.filter((w) => FRAME_KINDS.has(w.kind) && w.kind !== "framed");
 
@@ -209,14 +210,14 @@ export function FramePanel() {
             aria-label="Swap the crop between landscape and portrait (X)"
             title="Swap landscape and portrait (X)"
             disabled={!f.aspect || f.aspect[0] === f.aspect[1]}
-            onClick={() => f.aspect && change({ ...f, aspect: [f.aspect[1], f.aspect[0]], crop: null })}
+            onClick={() => f.aspect && change({ ...f, aspect: [f.aspect[1], f.aspect[0]], crop: null }, "Swap crop shape")}
           >
             <ArrowLeftRight size={14} aria-hidden="true" />
           </button>
         </div>
         <Toggle
           checked={f.anchor === "faces"}
-          onChange={(on) => change({ ...f, anchor: on ? "faces" : "center" })}
+          onChange={(on) => change({ ...f, anchor: on ? "faces" : "center" }, on ? "Keep faces in frame" : "Center the crop")}
           label="Keep faces in the frame"
         />
         <p className="field-hint">
@@ -234,10 +235,10 @@ export function FramePanel() {
       <section className="setting-section" aria-label="Turn and mirror">
         <p className="field-label">Turn</p>
         <div className="icon-row">
-          <button type="button" className="tool-button" aria-label="Turn left (Shift+R)" title="Turn left (Shift+R)" onClick={() => change(turnFrame(f, false))}>
+          <button type="button" className="tool-button" aria-label="Turn left (Shift+R)" title="Turn left (Shift+R)" onClick={() => change(turnFrame(f, false), "Turn left")}>
             <RotateCcw size={16} aria-hidden="true" />
           </button>
-          <button type="button" className="tool-button" aria-label="Turn right (R)" title="Turn right (R)" onClick={() => change(turnFrame(f))}>
+          <button type="button" className="tool-button" aria-label="Turn right (R)" title="Turn right (R)" onClick={() => change(turnFrame(f), "Turn right")}>
             <RotateCw size={16} aria-hidden="true" />
           </button>
           <button
@@ -246,7 +247,7 @@ export function FramePanel() {
             aria-pressed={f.flipH}
             aria-label="Mirror left to right"
             title="Mirror left to right"
-            onClick={() => change(flipFrame(f, true))}
+            onClick={() => change(flipFrame(f, true), "Mirror")}
           >
             <FlipHorizontal2 size={16} aria-hidden="true" />
           </button>
@@ -256,7 +257,7 @@ export function FramePanel() {
             aria-pressed={f.flipV}
             aria-label="Flip upside down"
             title="Flip upside down"
-            onClick={() => change(flipFrame(f, false))}
+            onClick={() => change(flipFrame(f, false), "Flip")}
           >
             <FlipVertical2 size={16} aria-hidden="true" />
           </button>
@@ -279,7 +280,7 @@ export function FramePanel() {
           step={0.1}
           format={(v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}°`}
           hint="Turns the picture slightly; the crop shrinks to stay inside it."
-          onChange={(angle) => change({ ...f, angle })}
+          onChange={(angle) => change({ ...f, angle }, "Straighten")}
         />
       </section>
 
@@ -306,7 +307,7 @@ export function FramePanel() {
           </p>
         ))}
         <div className="frame-actions">
-          <button type="button" className="text-button" disabled={!frame} onClick={() => change(NO_FRAME)}>
+          <button type="button" className="text-button" disabled={!frame} onClick={() => change(NO_FRAME, "Reset framing")}>
             <RotateCcw size={14} aria-hidden="true" />
             Reset
           </button>

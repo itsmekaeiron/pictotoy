@@ -6,7 +6,8 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { LOOKS, SEASONS } from "./looks";
 import { useSpring } from "./motion";
-import { editsInView, hasOwn, isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
+import { entryTitle } from "./history";
+import { editsInView, hasOwn, hasPhotoEdits, isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
 import type { ConvertSettings, UpscaleSettings } from "./ipc";
 import { viewerControls } from "./viewer/controls";
 import { useInspectorTab } from "./inspector";
@@ -73,7 +74,12 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
       }
     }
     if (s.items.length > 0) add("Files", "clear", "Clear queue", s.clearQueue, { keywords: "remove all empty" });
-    if (s.history.length > 0) add("Files", "undo", "Undo", s.undo, { shortcut: `${mod}Z` });
+    const lastDone = s.past[s.past.length - 1];
+    const lastUndone = s.future[s.future.length - 1];
+    if (lastDone) add("Edit", "undo", `Undo ${entryTitle(lastDone)}`, s.undo, { shortcut: `${mod}Z`, keywords: "history back revert" });
+    if (lastUndone) add("Edit", "redo", `Redo ${entryTitle(lastUndone)}`, s.redo, { shortcut: `${mod}Shift+Z`, keywords: "history again" });
+    if (selected && hasPhotoEdits(selected))
+      add("Edit", "reset-photo", `Reset ${selected.name}`, () => s.resetPhoto(selected.id), { keywords: "reset this photo revert original default undo edits" });
 
     if (pending.length > 0)
       add("Convert", "convert", `Convert ${pending.length} ${pending.length === 1 ? "image" : "images"}`, () => void s.convert(), {
