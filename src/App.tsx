@@ -14,6 +14,7 @@ import {
   ClipboardPaste,
   Clock,
   Columns2,
+  Crop,
   FileImage,
   FolderOpen,
   FolderPlus,
@@ -54,6 +55,8 @@ import { Segmented, Toggle } from "./controls";
 import { useInspectorTab, type InspectorTab } from "./inspector";
 import { LookPanel, lookLabel } from "./LookStudio";
 import { FaceOverlay, RetouchPanel, retouchLabel } from "./Retouch";
+import { CropOverlay, FramePanel, commitCrop, cropLock, frameFaces, useCropSmallFix, viewFraming } from "./FramePanel";
+import { NO_FRAME, isIdentity, wantsFaces } from "./frame";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { springs, useSpring } from "./motion";
 import { PerfOverlay } from "./PerfOverlay";
@@ -175,6 +178,9 @@ function App() {
         const delta = event.key === "ArrowUp" ? -1 : 1;
         if (event.altKey) store.moveSelected(delta);
         else store.selectAdjacent(delta);
+      } else if (key === "c" && !mod && !event.altKey && !event.shiftKey && store.selectedId) {
+        event.preventDefault();
+        useInspectorTab.getState().setTab("frame");
       } else if (event.key === "Escape" && store.batchIds.length > 0) {
         store.cancelAll();
       }
@@ -329,11 +335,12 @@ function stageLabel(item: QueueItem) {
   return STAGE_LABEL[item.stage ?? "reading"];
 }
 
-/** What a photo has of its own (look, retouch), for its queue row. */
+/** What a photo has of its own (look, retouch, frame), for its queue row. */
 function ownLabel(item: QueueItem) {
   const parts: string[] = [];
   if (hasOwn(item, "look")) parts.push(item.own!.look ? lookLabel(item.own!.look) : "No look");
   if (hasOwn(item, "retouch")) parts.push(item.own!.retouch ? "Retouch" : "No retouch");
+  if (hasOwn(item, "frame")) parts.push(item.own!.frame ? "Framed" : "Uncropped");
   return parts.join(", ");
 }
 
@@ -581,10 +588,11 @@ function resultLabel(after: AfterView | undefined, item: QueueItem, formatName: 
   const look = settings.look && settings.look.strength > 0 ? `${lookLabel(settings.look)} look` : null;
   const retouched = settings.retouch && (chosenSubjects(item)?.length ?? 1) > 0 ? "Skin retouched" : null;
   const upscaled = settings.upscale ? `Upscaled ${settings.upscale.factor}×` : null;
-  const resized = settings.maxEdge !== null && after.view.width !== (item.inspection?.info.width ?? 0) * (settings.upscale?.factor ?? 1) ? `${after.view.width} × ${after.view.height}` : null;
+  const framed = !isIdentity(settings.frame) && !item.warnings.some((w) => w.kind === "frameAnimation") ? "Framed" : null;
+  const resized = framed || (settings.maxEdge !== null && after.view.width !== (item.inspection?.info.width ?? 0) * (settings.upscale?.factor ?? 1)) ? `${after.view.width} × ${after.view.height}` : null;
   const changed = look || retouched || upscaled || resized;
-  const vs = changed && fidelity ? `${fidelity} vs. ${upscaled ? "upscaled" : resized ? "resized" : "edited"}` : fidelity;
-  return [retouched, look, upscaled, resized, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
+  const vs = changed && fidelity ? `${fidelity} vs. ${upscaled ? "upscaled" : framed ? "framed" : resized ? "resized" : "edited"}` : fidelity;
+  return [retouched, framed, look, upscaled, resized, `${formatName} ${mode}`, size, vs].filter(Boolean).join(" · ");
 }
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
@@ -617,9 +625,11 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   const subjects = item ? chosenSubjects(item) : null;
   const retouchKey = retouch && subjects && subjects.length > 0 ? JSON.stringify([retouch, subjects]) : null;
   const [retouchedOf, setRetouched] = useState<{ base: number; view: ViewInfo } | null>(null);
+  // Framing that follows faces needs them found too.
+  const framingFaces = wantsFaces(settings.frame);
   useEffect(() => {
-    if (retouch && item?.inspection && !item.people && !item.detecting) void detectFaces(item.id);
-  }, [retouch, item?.id, item?.inspection, item?.people, item?.detecting, detectFaces]);
+    if ((retouch || framingFaces) && item?.inspection && !item.people && !item.detecting) void detectFaces(item.id);
+  }, [retouch, framingFaces, item?.id, item?.inspection, item?.people, item?.detecting, detectFaces]);
   const formatName = formats.find((f) => f.id === settings.format)?.name ?? settings.format.toUpperCase();
   // The look, shown live in the main view (HDR sources keep their colors, as in the conversion).
   const look = settings.look && settings.look.strength > 0 && !item?.warnings.some((w) => w.kind === "lookHdr") ? settings.look : null;
@@ -695,7 +705,20 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lookBase, lookKey, color]);
   const edited = look && graded ? graded : retouched;
-  const shown = !compare && edited ? edited : (before.value ?? null);
+  // Framing: while the Frame tab is open the whole photo shows with the crop on it (and no
+  // comparison); otherwise both sides show the crop.
+  const editingFrame = tab === "frame" && !!item?.inspection;
+  const comparing = compare && !editingFrame;
+  const animationKept = item?.warnings.some((w) => w.kind === "frameAnimation") ?? false;
+  const frameShown = animationKept ? null : (settings.frame ?? null);
+  const baseView = before.value;
+  const viewK = baseView && item?.inspection ? baseView.width / item.inspection.info.width : 1;
+  const faces = useMemo(() => frameFaces(item), [item]);
+  const framing = useMemo(
+    () => (baseView ? viewFraming(frameShown, baseView.width, baseView.height, viewK, faces, editingFrame && !animationKept) : null),
+    [baseView, frameShown, viewK, faces, editingFrame, animationKept],
+  );
+  const shown = !comparing && edited ? edited : (before.value ?? null);
 
   // The right side: the saved file if it matches the current settings, otherwise the result of
   // encoding with them now (debounced, so dragging the quality slider doesn't queue encodes).
@@ -862,17 +885,31 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
         ) : item ? (
           <Viewer
             before={shown}
-            after={compare ? (after.loading && edited ? edited : (after.value?.view ?? null)) : null}
-            compare={compare}
+            after={comparing ? (after.loading && edited ? edited : (after.value?.view ?? null)) : null}
+            afterIsResult={!(after.loading && edited)}
+            frame={framing?.view ?? null}
+            compare={comparing}
             fitKey={item.id}
             controls={controls}
             onZoom={(percent, fitted) => setZoom({ percent, fitted })}
             onExpired={() => setReload((r) => r + 1)}
             compareLabel={`Original on the left, ${resultLabel(after.value, item, formatName, settings)} on the right`}
             overlay={
-              !compare && hasView && (tab === "retouch" || drawing) && item.people && info
-                ? (geo) => <FaceOverlay geo={geo} item={item} k={before.value!.width / info.width} />
-                : undefined
+              editingFrame && hasView && framing && !animationKept
+                ? (geo) => (
+                    <CropOverlay
+                      geo={geo}
+                      placement={framing.placement}
+                      lock={cropLock(settings.frame ?? NO_FRAME, framing.placement)}
+                      onCommit={(rect) => {
+                        // The crop was dragged in view pixels; store it as fractions.
+                        commitCrop(item, settings.frame ?? NO_FRAME, framing.placement, rect, cropLock(settings.frame ?? NO_FRAME, framing.placement));
+                      }}
+                    />
+                  )
+                : !comparing && hasView && (tab === "retouch" || drawing) && item.people && info && framing
+                  ? (geo) => <FaceOverlay geo={geo} item={item} map={framing.source} />
+                  : undefined
             }
           >
             {(before.loading || !path) && (
@@ -881,7 +918,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
               </div>
             )}
             <AnimatePresence>
-              {!compare && (look || retouchKey) && hasView && (
+              {!comparing && !editingFrame && (look || retouchKey) && hasView && (
                 <motion.div
                   key="look-label"
                   className="compare-labels"
@@ -902,7 +939,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
                   </span>
                 </motion.div>
               )}
-              {compare && hasView && (
+              {comparing && hasView && (
                 <motion.div
                   key="labels"
                   className="compare-labels"
@@ -1013,6 +1050,7 @@ function colorLabel(inspection: Inspection) {
 
 function WarningList({ warnings, onSuggest }: { warnings: Warning[]; onSuggest: (w: Warning) => void }) {
   const formats = useWorkspaceStore((s) => s.formats);
+  const cropFix = useCropSmallFix();
   const format = useWorkspaceStore((s) => s.settings.format);
   if (warnings.length === 0) return null;
   const order = { block: 0, warn: 1, info: 2 } as const;
@@ -1041,6 +1079,14 @@ function WarningList({ warnings, onSuggest }: { warnings: Warning[]; onSuggest: 
                   </button>
                 </>
               )}
+              {w.kind === "cropSmall" && (
+                <>
+                  {" "}
+                  <button type="button" className="inline-action" onClick={cropFix.run}>
+                    {cropFix.label}
+                  </button>
+                </>
+              )}
             </span>
           </li>
         );
@@ -1051,13 +1097,14 @@ function WarningList({ warnings, onSuggest }: { warnings: Warning[]; onSuggest: 
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string; icon: typeof Info }[] = [
   { id: "convert", label: "Convert", icon: SlidersHorizontal },
+  { id: "frame", label: "Frame", icon: Crop },
   { id: "look", label: "Look", icon: Palette },
   { id: "retouch", label: "Retouch", icon: ScanFace },
   { id: "details", label: "Details", icon: Info },
 ];
 
 /** The inspector's tabs. Arrow keys move between them, as in any tab list. */
-function InspectorTabs({ lookOn, retouchOn, issues }: { lookOn: boolean; retouchOn: boolean; issues: number }) {
+function InspectorTabs({ frameOn, lookOn, retouchOn, issues }: { frameOn: boolean; lookOn: boolean; retouchOn: boolean; issues: number }) {
   const tab = useInspectorTab((s) => s.tab);
   const setTab = useInspectorTab((s) => s.setTab);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -1074,7 +1121,7 @@ function InspectorTabs({ lookOn, retouchOn, issues }: { lookOn: boolean; retouch
     <div className="inspector-tabs" role="tablist" aria-label="Settings" onKeyDown={onKeyDown}>
       {INSPECTOR_TABS.map(({ id, label, icon: Icon }, i) => {
         const active = id === tab;
-        const badge = (id === "look" && lookOn) || (id === "retouch" && retouchOn) ? "on" : id === "details" && issues > 0 ? String(issues) : null;
+        const badge = (id === "frame" && frameOn) || (id === "look" && lookOn) || (id === "retouch" && retouchOn) ? "on" : id === "details" && issues > 0 ? String(issues) : null;
         return (
           <button
             key={id}
@@ -1092,7 +1139,7 @@ function InspectorTabs({ lookOn, retouchOn, issues }: { lookOn: boolean; retouch
           >
             <Icon size={15} aria-hidden="true" />
             {label}
-            {badge === "on" && <span className="tab-dot" aria-label={id === "look" ? "(a look is on)" : "(on)"} />}
+            {badge === "on" && <span className="tab-dot" aria-label={id === "look" ? "(a look is on)" : id === "frame" ? "(cropped or turned)" : "(on)"} />}
             {badge && badge !== "on" && (
               <span className="tab-badge" aria-label={`(${badge} ${badge === "1" ? "issue" : "issues"})`}>
                 {badge}
@@ -1109,6 +1156,7 @@ function Inspector() {
   const inView = {
     look: useWorkspaceStore((s) => editsInView(s).look),
     retouch: useWorkspaceStore((s) => editsInView(s).retouch),
+    frame: useWorkspaceStore((s) => editsInView(s).frame),
   };
   const formats = useWorkspaceStore((s) => s.formats);
   const items = useWorkspaceStore((s) => s.items);
@@ -1144,7 +1192,7 @@ function Inspector() {
 
   return (
     <aside className="inspector-panel" aria-label="Settings">
-      <InspectorTabs lookOn={inView.look !== null} retouchOn={inView.retouch !== null} issues={selectedIssues} />
+      <InspectorTabs frameOn={!isIdentity(inView.frame)} lookOn={inView.look !== null} retouchOn={inView.retouch !== null} issues={selectedIssues} />
 
       <div
         className="inspector-content"
@@ -1298,6 +1346,8 @@ function Inspector() {
             </section>
           </>
         )}
+
+        {tab === "frame" && <FramePanel />}
 
         {tab === "look" && <LookPanel />}
 

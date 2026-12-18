@@ -21,6 +21,7 @@ use crate::{
     color,
     error::{Error, Result},
     faces::{self, Subject},
+    frame::{self, FrameSettings},
     looks::{self, LookSettings},
     retouch::{self, RetouchSettings},
     metadata::{self, Metadata, MetadataSummary},
@@ -53,6 +54,10 @@ pub struct ConvertSettings {
     /// Shrink so the long edge is at most this many pixels (after any upscaling). Never enlarges.
     #[serde(default)]
     pub max_edge: Option<u32>,
+    /// Turn, flip, straighten and crop, after retouching and before the look. `None` keeps the
+    /// photo as it is.
+    #[serde(default)]
+    pub frame: Option<FrameSettings>,
 }
 
 /// One photo's own look and retouch, in place of the batch's.
@@ -63,12 +68,14 @@ pub struct PhotoEdits {
     pub retouch: Option<RetouchSettings>,
     #[serde(default)]
     pub look: Option<LookSettings>,
+    #[serde(default)]
+    pub frame: Option<FrameSettings>,
 }
 
 impl PhotoEdits {
-    /// `settings` with this photo's look and retouch.
+    /// `settings` with this photo's look, retouch and frame.
     pub fn apply(&self, settings: &ConvertSettings) -> ConvertSettings {
-        ConvertSettings { retouch: self.retouch, look: self.look, ..settings.clone() }
+        ConvertSettings { retouch: self.retouch, look: self.look, frame: self.frame, ..settings.clone() }
     }
 }
 
@@ -165,6 +172,64 @@ fn plan_fit(info: &SourceInfo, u: Option<&UpscaleSettings>, max: u32, target: &r
     )]
 }
 
+/// The frame to apply, if any: animations kept as animations aren't framed.
+fn active_frame(s: &ConvertSettings, info: &SourceInfo, keeps_animation: bool) -> Option<FrameSettings> {
+    s.frame.filter(|f| !f.is_identity() && !(keeps_animation && info.animated))
+}
+
+/// The smallest long edge a crop should keep before it's worth upscaling.
+const SMALL_CROP: u32 = 1200;
+
+/// Framing: what it does, and a crop too small for the size asked for.
+fn plan_frame(info: &SourceInfo, p: &frame::Placement, s: &ConvertSettings) -> Vec<Warning> {
+    let mut w = Vec::new();
+    let (ow, oh) = p.out;
+    let mut what = Vec::new();
+    if p.out != p.turned {
+        what.push(format!("cropped to {ow} × {oh}"));
+    }
+    if p.angle != 0.0 {
+        what.push(format!("straightened {:.1}°", p.angle.abs()));
+    }
+    if p.turned != (info.width, info.height) || what.is_empty() {
+        what.insert(0, "turned or flipped".to_string());
+    }
+    let mut message = what.join(", ");
+    message[..1].make_ascii_uppercase();
+    w.push(warn("framed", Severity::Info, format!("{message}."), None));
+    let long = ow.max(oh);
+    let want = s.max_edge.unwrap_or(SMALL_CROP);
+    if s.upscale.is_none() && p.out != p.turned && long < want.min(info.width.max(info.height)) {
+        w.push(warn(
+            "cropSmall",
+            Severity::Warn,
+            format!("The crop is only {ow} × {oh}, smaller than the {want} px you may need. Upscaling 2× with AI keeps it sharp."),
+            None,
+        ));
+    }
+    w
+}
+
+/// `decoded` framed by `s.frame`. `faces` finds the people in it, asked only when the crop
+/// follows them.
+pub fn framed(decoded: Decoded, s: &ConvertSettings, faces: &dyn Fn() -> Result<Vec<Subject>>) -> Result<Decoded> {
+    let keeps_animation = registry::spec(s.format).animation;
+    let Some(f) = active_frame(s, &decoded.info, keeps_animation) else { return Ok(decoded) };
+    let people = if f.wants_faces() { faces()? } else { Vec::new() };
+    let p = frame::resolve(&f, decoded.image.width(), decoded.image.height(), &people);
+    if p.is_identity() {
+        return Ok(decoded);
+    }
+    let mut decoded = decoded;
+    decoded.image = frame::apply(&decoded.image, &f, &p);
+    decoded.frames.clear();
+    decoded.info.width = decoded.image.width();
+    decoded.info.height = decoded.image.height();
+    decoded.info.frames = 1;
+    decoded.info.animated = false;
+    Ok(decoded)
+}
+
 /// Upscaling: whether it can run, and what it will do.
 fn plan_upscale(info: &SourceInfo, u: &UpscaleSettings, target: &registry::FormatSpec) -> Vec<Warning> {
     let mut w = Vec::new();
@@ -248,8 +313,28 @@ fn plan_upscale(info: &SourceInfo, u: &UpscaleSettings, target: &registry::Forma
 /// Everything the target can't hold, announced before converting.
 pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
     let target = registry::spec(s.format);
-    let info = &src.info;
     let mut w = Vec::new();
+    // Everything below sees the size the frame leaves.
+    let framed;
+    let info = match active_frame(s, &src.info, target.animation) {
+        Some(f) => {
+            let p = frame::resolve(&f, src.info.width, src.info.height, &[]);
+            framed = SourceInfo { width: p.out.0, height: p.out.1, ..src.info.clone() };
+            w.extend(plan_frame(&src.info, &p, s));
+            &framed
+        }
+        None => {
+            if src.info.animated && target.animation && s.frame.is_some_and(|f| !f.is_identity()) {
+                w.push(warn(
+                    "frameAnimation",
+                    Severity::Warn,
+                    "Animations aren't cropped, turned or straightened: the frames are kept as they are.",
+                    None,
+                ));
+            }
+            &src.info
+        }
+    };
     let best_alpha = Some(FormatId::Png);
     let linear_float = info.float && info.cicp.is_some_and(|c| c.transfer == 8);
 
@@ -714,10 +799,12 @@ pub(crate) fn prepare_metadata(decoded: &Decoded, prepared: &DynamicImage, s: &C
     if s.keep_metadata {
         if target.metadata.exif {
             out.exif = src.exif.clone();
-            if s.strip_gps {
-                if let Some(exif) = out.exif.as_mut() {
+            if let Some(exif) = out.exif.as_mut() {
+                if s.strip_gps {
                     metadata::exif::strip_gps(exif);
                 }
+                // Cropping, resizing and upscaling change the size: say the saved one.
+                metadata::exif::set_dimensions(exif, prepared.width(), prepared.height());
             }
         }
         if target.metadata.xmp {
@@ -1143,6 +1230,9 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
     // Name the output for the size it will have, before spending time on upscaling.
     let keeps_animation = registry::spec(s.format).animation;
     let mut sized = decoded.info.clone();
+    if let Some(f) = active_frame(s, &decoded.info, keeps_animation) {
+        (sized.width, sized.height) = frame::resolve(&f, sized.width, sized.height, &[]).out;
+    }
     if let Some(u) = s.upscale.as_ref().filter(|_| !(keeps_animation && decoded.info.animated)) {
         sized.width *= u.factor();
         sized.height *= u.factor();
@@ -1163,6 +1253,8 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
     };
     let finish = || -> Result<(Vec<u8>, Option<VerifyReport>)> {
         let decoded = retouched(decoded, s, subjects, &|| (cx.checkpoint)(Stage::Retouching, 0.0))?;
+        // Everyone found counts for framing, retouched or not.
+        let decoded = framed(decoded, s, &|| faces::detect_file(source))?;
         let decoded = match s.look.filter(|l| l.strength > 0) {
             Some(look) => {
                 (cx.checkpoint)(Stage::Grading, 0.0)?;

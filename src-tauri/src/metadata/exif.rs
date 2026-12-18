@@ -3,8 +3,12 @@
 
 const TAG_ORIENTATION: u16 = 0x0112;
 const TAG_GPS_IFD: u16 = 0x8825;
+const TAG_EXIF_IFD: u16 = 0x8769;
+const TAG_IMAGE_WIDTH: u16 = 0x0100;
+const TAG_IMAGE_LENGTH: u16 = 0x0101;
+const TAG_PIXEL_X: u16 = 0xA002;
+const TAG_PIXEL_Y: u16 = 0xA003;
 const TYPE_SHORT: u16 = 3;
-#[cfg_attr(not(test), allow(dead_code))]
 const TYPE_LONG: u16 = 4;
 
 #[derive(Clone, Copy)]
@@ -98,6 +102,55 @@ pub fn set_orientation(exif: &mut [u8], value: u16) -> bool {
     let bytes = if big_endian { value.to_be_bytes() } else { value.to_le_bytes() };
     exif[entry.at + 8..entry.at + 10].copy_from_slice(&bytes);
     true
+}
+
+/// Record the saved image's size: PixelXDimension/PixelYDimension in the Exif IFD, and
+/// ImageWidth/ImageLength in IFD0 when an EXIF blob carries them. Tags are overwritten in
+/// place, so nothing moves. A SHORT tag can't hold a size over 65535 and can't be widened in
+/// place: it is left as it was. Returns how many tags were updated.
+pub fn set_dimensions(exif: &mut [u8], width: u32, height: u32) -> usize {
+    let Some(tiff) = Tiff::new(exif) else { return 0 };
+    let big_endian = tiff.big_endian;
+    let Some(ifd0) = tiff.ifd0() else { return 0 };
+    let exif_ifd = tiff.find(ifd0, TAG_EXIF_IFD).and_then(|e| tiff.u32(e.at + 8)).map(|o| o as usize);
+    let mut targets: Vec<(Entry, u32)> = Vec::new();
+    for (ifd, x_tag, y_tag) in [(Some(ifd0), TAG_IMAGE_WIDTH, TAG_IMAGE_LENGTH), (exif_ifd, TAG_PIXEL_X, TAG_PIXEL_Y)] {
+        let Some(ifd) = ifd.filter(|&o| o != 0) else { continue };
+        for (tag, value) in [(x_tag, width), (y_tag, height)] {
+            if let Some(e) = tiff.find(ifd, tag).filter(|e| e.count == 1) {
+                targets.push((e, value));
+            }
+        }
+    }
+    let mut written = 0;
+    for (e, value) in targets {
+        let bytes: Vec<u8> = match e.ty {
+            TYPE_SHORT if value <= u32::from(u16::MAX) => {
+                let v = value as u16;
+                (if big_endian { v.to_be_bytes() } else { v.to_le_bytes() }).to_vec()
+            }
+            TYPE_LONG => (if big_endian { value.to_be_bytes() } else { value.to_le_bytes() }).to_vec(),
+            _ => continue,
+        };
+        exif[e.at + 8..e.at + 8 + bytes.len()].copy_from_slice(&bytes);
+        written += 1;
+    }
+    written
+}
+
+/// The pixel size the Exif IFD records (PixelXDimension × PixelYDimension), if it does.
+pub fn dimensions(exif: &[u8]) -> Option<(u32, u32)> {
+    let tiff = Tiff::new(exif)?;
+    let ifd = tiff.u32(tiff.find(tiff.ifd0()?, TAG_EXIF_IFD)?.at + 8)? as usize;
+    let read = |tag| {
+        let e = tiff.find(ifd, tag).filter(|e| e.count == 1)?;
+        match e.ty {
+            TYPE_SHORT => tiff.u16(e.at + 8).map(u32::from),
+            TYPE_LONG => tiff.u32(e.at + 8),
+            _ => None,
+        }
+    };
+    Some((read(TAG_PIXEL_X)?, read(TAG_PIXEL_Y)?))
 }
 
 /// Whether IFD0 of a TIFF structure (an EXIF blob or a whole TIFF file) contains `tag`.
@@ -198,6 +251,76 @@ pub fn build_test_exif(orientation: u16, gps: Option<(f64, f64)>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IFD0 with ImageWidth (SHORT) and an Exif IFD holding PixelXDimension (LONG) and
+    /// PixelYDimension (SHORT), little- or big-endian.
+    fn exif_with_sizes(big_endian: bool) -> Vec<u8> {
+        let w16 = |b: &mut Vec<u8>, v: u16| b.extend(if big_endian { v.to_be_bytes() } else { v.to_le_bytes() });
+        let w32 = |b: &mut Vec<u8>, v: u32| b.extend(if big_endian { v.to_be_bytes() } else { v.to_le_bytes() });
+        let mut b: Vec<u8> = if big_endian { b"MM\0*".to_vec() } else { b"II*\0".to_vec() };
+        w32(&mut b, 8);
+        let exif_ifd = 8 + 2 + 2 * 12 + 4;
+        w16(&mut b, 2);
+        for (tag, ty, value) in [(TAG_IMAGE_WIDTH, TYPE_SHORT, 4000u32), (TAG_EXIF_IFD, TYPE_LONG, exif_ifd as u32)] {
+            w16(&mut b, tag);
+            w16(&mut b, ty);
+            w32(&mut b, 1);
+            if ty == TYPE_SHORT {
+                w16(&mut b, value as u16);
+                w16(&mut b, 0);
+            } else {
+                w32(&mut b, value);
+            }
+        }
+        w32(&mut b, 0);
+        w16(&mut b, 2);
+        for (tag, ty, value) in [(TAG_PIXEL_X, TYPE_LONG, 4000u32), (TAG_PIXEL_Y, TYPE_SHORT, 3000)] {
+            w16(&mut b, tag);
+            w16(&mut b, ty);
+            w32(&mut b, 1);
+            if ty == TYPE_SHORT {
+                w16(&mut b, value as u16);
+                w16(&mut b, 0);
+            } else {
+                w32(&mut b, value);
+            }
+        }
+        w32(&mut b, 0);
+        b
+    }
+
+    fn read_tag(exif: &[u8], in_exif_ifd: bool, tag: u16) -> u32 {
+        let t = Tiff::new(exif).unwrap();
+        let mut ifd = t.ifd0().unwrap();
+        if in_exif_ifd {
+            ifd = t.u32(t.find(ifd, TAG_EXIF_IFD).unwrap().at + 8).unwrap() as usize;
+        }
+        let e = t.find(ifd, tag).unwrap();
+        if e.ty == TYPE_SHORT { u32::from(t.u16(e.at + 8).unwrap()) } else { t.u32(e.at + 8).unwrap() }
+    }
+
+    #[test]
+    fn writes_the_saved_size_into_exif() {
+        for big_endian in [false, true] {
+            let mut exif = exif_with_sizes(big_endian);
+            let len = exif.len();
+            assert_eq!(set_dimensions(&mut exif, 2400, 3000), 3);
+            assert_eq!(exif.len(), len, "edited in place");
+            assert_eq!(read_tag(&exif, false, TAG_IMAGE_WIDTH), 2400);
+            assert_eq!(read_tag(&exif, true, TAG_PIXEL_X), 2400);
+            assert_eq!(read_tag(&exif, true, TAG_PIXEL_Y), 3000);
+        }
+    }
+
+    #[test]
+    fn leaves_a_short_tag_that_cannot_hold_the_size() {
+        let mut exif = exif_with_sizes(false);
+        // 70000 doesn't fit the SHORT tags; the LONG one is still written.
+        assert_eq!(set_dimensions(&mut exif, 70000, 70000), 1);
+        assert_eq!(read_tag(&exif, true, TAG_PIXEL_X), 70000);
+        assert_eq!(read_tag(&exif, true, TAG_PIXEL_Y), 3000);
+        assert_eq!(set_dimensions(&mut [0u8; 3], 1, 1), 0, "not EXIF");
+    }
 
     #[test]
     fn reads_and_writes_orientation() {

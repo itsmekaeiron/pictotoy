@@ -134,6 +134,7 @@ fn settings(format: FormatId, lossless: bool) -> ConvertSettings {
         max_edge: None,
         retouch: None,
         look: None,
+        frame: None,
     }
 }
 
@@ -383,6 +384,100 @@ fn planner_announces_losses() {
     );
 }
 
+/// Framing keeps everything a lossless save keeps, and the EXIF says the new size.
+#[test]
+fn framing_keeps_profile_depth_alpha_and_metadata_and_records_the_new_size() {
+    use crate::frame::{CropRect, FrameSettings};
+    use metadata::exif_writer::{build, Value};
+    let frames = [
+        // Exact: turn, flip and crop move whole pixels.
+        FrameSettings { quarter: 1, flip_v: true, aspect: Some([1, 1]), ..Default::default() },
+        FrameSettings { crop: Some(CropRect { x: 0.1, y: 0.2, w: 0.5, h: 0.5 }), ..Default::default() },
+        // Resampled.
+        FrameSettings { quarter: 3, angle: -4.0, ..Default::default() },
+    ];
+    for (name, img) in sources() {
+        for f in frames {
+            let mut src = decoded(img.clone());
+            src.meta.exif = Some(build(
+                vec![(0x0100, Value::Short(W as u16)), (0x0101, Value::Short(H as u16)), (0x0112, Value::Short(1))],
+                vec![(0xA002, Value::Long(W)), (0xA003, Value::Short(H as u16))],
+                vec![],
+            ));
+            let format = if src.info.float { FormatId::Tiff } else { FormatId::Png };
+            let s = ConvertSettings { frame: Some(f), ..settings(format, true) };
+            let asked = std::cell::Cell::new(false);
+            let framed = pipeline::framed(src.clone(), &s, &|| {
+                asked.set(true);
+                Ok(Vec::new())
+            })
+            .unwrap();
+            assert!(!asked.get(), "{name}: faces looked for without the faces anchor");
+            let p = crate::frame::resolve(&f, W, H, &[]);
+            assert_eq!((framed.image.width(), framed.image.height()), p.out, "{name} {f:?}");
+            assert_eq!((framed.info.width, framed.info.height), p.out);
+            assert_eq!(framed.image.color(), src.image.color(), "{name}: layout and depth kept");
+            if f.angle == 0.0 {
+                // Exact moves: every output pixel is a source pixel.
+                let turned = src.image.rotate90();
+                let turned = if f.quarter == 1 { turned } else { src.image.clone() };
+                let turned = if f.flip_v { turned.flipv() } else { turned };
+                let [x, y, w, h] = p.rect.map(|v| v as u32);
+                assert_eq!(framed.image, turned.crop_imm(x, y, w, h), "{name} {f:?}");
+            }
+            let encoded = pipeline::encode(&framed, &s).unwrap();
+            let out = pipeline::decode_output(&encoded.bytes, format).unwrap();
+            assert_eq!((out.image.width(), out.image.height()), p.out, "{name}");
+            assert_eq!(out.image, framed.image, "{name}: lossless after framing");
+            assert_eq!(out.meta.icc, src.meta.icc, "{name}: ICC byte-identical");
+            assert_eq!(out.meta.xmp, src.meta.xmp, "{name}: XMP kept");
+            // TIFF doesn't carry EXIF yet (the planner says so); PNG does.
+            if format == FormatId::Png {
+                let written = encoded.meta.exif.as_deref().unwrap();
+                assert_eq!(metadata::exif::dimensions(written), Some(p.out), "{name}: EXIF size");
+                assert_eq!(metadata::exif::orientation(written), Some(1));
+                assert_eq!(out.meta.exif.as_deref(), Some(written), "{name}: EXIF written");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_planner_sees_the_framed_size_and_leaves_animations_alone() {
+    use crate::frame::{CropRect, FrameSettings};
+    let inspect = |d: &Decoded| pipeline::Inspection {
+        info: d.info.clone(),
+        metadata: d.meta.summary(),
+        file_size: 0,
+        exif_unreadable: false,
+    };
+    let mut big = decoded(DynamicImage::ImageRgb8(image::RgbImage::new(4000, 3000)));
+    let crop = FrameSettings { crop: Some(CropRect { x: 0.0, y: 0.0, w: 0.25, h: 0.25 }), ..Default::default() };
+    let s = ConvertSettings { frame: Some(crop), max_edge: Some(2048), ..settings(FormatId::Png, true) };
+    let w = pipeline::plan(&inspect(&big), &s);
+    let framed = w.iter().find(|w| w.kind == "framed").expect("framing announced");
+    assert!(framed.message.contains("1000 × 750"), "{}", framed.message);
+    assert!(w.iter().any(|w| w.kind == "cropSmall"));
+    // The resize is planned from the crop, which is already small enough.
+    assert!(w.iter().any(|w| w.kind == "resizeKept" && w.message.contains("1000 × 750")));
+    // Upscaling answers it.
+    let up = Some(crate::upscale::UpscaleSettings { factor: 2, model: crate::upscale::Model::Lanczos, denoise: 0 });
+    let w = pipeline::plan(&inspect(&big), &ConvertSettings { upscale: up, ..s.clone() });
+    assert!(!w.iter().any(|w| w.kind == "cropSmall"));
+    assert!(w.iter().any(|w| w.kind == "upscaled" && w.message.contains("2000 × 1500")));
+    // A turn alone isn't a crop.
+    let turn = ConvertSettings { frame: Some(FrameSettings { quarter: 1, ..Default::default() }), ..settings(FormatId::Png, true) };
+    let w = pipeline::plan(&inspect(&big), &turn);
+    assert!(w.iter().any(|w| w.kind == "framed" && w.message == "Turned or flipped."));
+    assert!(!w.iter().any(|w| w.kind == "cropSmall"));
+    // Animations kept as animations aren't framed, and say so.
+    big.info.animated = true;
+    big.info.frames = 3;
+    let w = pipeline::plan(&inspect(&big), &ConvertSettings { format: FormatId::Webp, ..s });
+    assert!(w.iter().any(|w| w.kind == "frameAnimation"));
+    assert!(!w.iter().any(|w| w.kind == "framed"));
+}
+
 #[test]
 fn convert_writes_atomically_and_never_overwrites_the_source() {
     let dir = tempfile::tempdir().unwrap();
@@ -574,7 +669,7 @@ mod batch {
         let (img_a, img_b) = (write_png(&a, 3), write_png(&b, 3));
         let mut items = jobs(&[a.clone(), b.clone()]);
         let look = crate::looks::LookSettings { id: crate::looks::LookId::Sakura, strength: 100, recipe: None };
-        items[1].edits = Some(pipeline::PhotoEdits { look: Some(look), retouch: None });
+        items[1].edits = Some(pipeline::PhotoEdits { look: Some(look), retouch: None, frame: None });
 
         let r = run();
         Scheduler::new(2, u64::MAX)

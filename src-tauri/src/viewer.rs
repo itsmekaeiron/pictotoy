@@ -348,15 +348,17 @@ fn upscaled(path: &Path, decoded: &Decoded, s: &ConvertSettings, subjects: Optio
     static LAST: Mutex<Last> = Mutex::new(None);
     let look = s.look.filter(|l| l.strength > 0);
     let retouch = s.retouch.filter(|r| !r.is_neutral());
-    if retouch.is_none() && look.is_none() && s.upscale.is_none() && s.max_edge.is_none() {
+    let frame = s.frame.filter(|f| !f.is_identity());
+    if retouch.is_none() && look.is_none() && s.upscale.is_none() && s.max_edge.is_none() && frame.is_none() {
         return Ok(decoded.clone());
     }
     let keeps_animation = registry::spec(s.format).animation;
     let key = format!(
-        "{}|{:?}|{retouch:?}|{}|{:?}|{:?}|{:?}|{keeps_animation}",
+        "{}|{:?}|{retouch:?}|{}|{:?}|{:?}|{:?}|{:?}|{keeps_animation}",
         path.display(),
         modified(path),
         serde_json::to_string(&subjects).unwrap_or_default(),
+        frame,
         look,
         s.upscale,
         s.max_edge
@@ -372,6 +374,7 @@ fn upscaled(path: &Path, decoded: &Decoded, s: &ConvertSettings, subjects: Optio
         None if retouch.is_some() => pipeline::retouched(decoded.clone(), s, Some(&crate::faces::detect_file(path)?), &|| Ok(()))?,
         None => decoded.clone(),
     };
+    let decoded = pipeline::framed(decoded, s, &|| crate::faces::detect_file(path))?;
     let decoded = match look {
         Some(look) => crate::looks::apply(decoded, &look)?,
         None => decoded,
@@ -617,6 +620,7 @@ mod tests {
             look: None,
             upscale: None,
             max_edge: None,
+            frame: None,
         };
         let lossy = views.open_result(&path, &s, None, DisplaySpace::Srgb).unwrap();
         assert!(lossy.stats.encoded && lossy.stats.bytes.unwrap() > 0 && lossy.stats.psnr.unwrap() > 35.0);

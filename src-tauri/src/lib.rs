@@ -4,6 +4,7 @@ pub mod color;
 pub mod commands;
 pub mod error;
 pub mod faces;
+pub mod frame;
 pub mod jobs;
 pub mod looks;
 pub mod metadata;

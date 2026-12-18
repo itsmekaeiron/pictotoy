@@ -14,6 +14,7 @@ import {
   type ItemEvent,
   type LookSettings,
   type RetouchSettings,
+  type FrameSettings,
   type OutputSettings,
   type Stage,
   type Subject,
@@ -57,31 +58,32 @@ export type QueueItem = {
   people?: Person[];
   /** Faces are being looked for. */
   detecting?: boolean;
-  /** This photo's own look and/or retouch, in place of the defaults (a key that's absent follows them). */
+  /** This photo's own look, retouch and/or frame, in place of the defaults (a key that's absent follows them). */
   own?: OwnEdits;
 };
 
-export type OwnEdits = { look?: LookSettings | null; retouch?: RetouchSettings | null };
+export type OwnEdits = { look?: LookSettings | null; retouch?: RetouchSettings | null; frame?: FrameSettings | null };
 export type EditKey = keyof OwnEdits;
 
-/** Whether `item` has its own `key` (look or retouch) rather than the default. */
+/** Whether `item` has its own `key` (look, retouch or frame) rather than the default. */
 export const hasOwn = (item: QueueItem | null | undefined, key: EditKey) => item?.own?.[key] !== undefined;
 
-/** The settings `item` is converted with: the defaults, with its own look and retouch if it has them. */
+/** The settings `item` is converted with: the defaults, with its own look, retouch and frame if it has them. */
 export function settingsFor(settings: ConvertSettings, item: QueueItem | null | undefined): ConvertSettings {
   if (!item?.own) return settings;
   return {
     ...settings,
     look: item.own.look !== undefined ? item.own.look : settings.look,
     retouch: item.own.retouch !== undefined ? item.own.retouch : settings.retouch,
+    frame: item.own.frame !== undefined ? item.own.frame : settings.frame,
   };
 }
 
-/** The look and retouch to send for `item` when it differs from the defaults, else null. */
+/** The look, retouch and frame to send for `item` when it has its own, else null. */
 function photoEdits(settings: ConvertSettings, item: QueueItem) {
-  if (!hasOwn(item, "look") && !hasOwn(item, "retouch")) return null;
+  if (!hasOwn(item, "look") && !hasOwn(item, "retouch") && !hasOwn(item, "frame")) return null;
   const s = settingsFor(settings, item);
-  return { look: s.look, retouch: s.retouch };
+  return { look: s.look, retouch: s.retouch, frame: s.frame };
 }
 
 /** The look and retouch that the panels show and change: the selected photo's own, or the defaults. */
@@ -152,8 +154,12 @@ type WorkspaceStore = {
   setFormat: (format: FormatId) => void;
   updateSettings: (patch: Partial<ConvertSettings>) => void;
   updateOutput: (patch: Partial<OutputSettings>) => void;
-  /** Change the look or retouch: the selected photo's own if it has one, otherwise the default. */
-  setEdit: (patch: Partial<Pick<ConvertSettings, "look" | "retouch">>) => void;
+  /** Change the look, retouch or frame: the selected photo's own if it has one, otherwise the default. */
+  setEdit: (patch: Partial<Pick<ConvertSettings, "look" | "retouch" | "frame">>) => void;
+  /** Give one photo this frame as its own (placing a crop by hand is always about one photo). */
+  setOwnFrame: (id: string, frame: FrameSettings | null) => void;
+  /** Put a photo's framing back as it was (`own` undefined: it follows the default again). */
+  restoreFrame: (id: string, own: FrameSettings | null | undefined, fallback: FrameSettings | null) => void;
   /** Give a photo its own look or retouch (starting from the default), or return it to the default. */
   setOwn: (id: string, key: EditKey, own: boolean) => void;
   /** Make a photo's own look (or retouch) the default, for every photo without one of its own. */
@@ -318,7 +324,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     try {
       // The people chosen in each photo; photos never looked at get their faces detected.
       const subjects: Record<string, Subject[]> = {};
-      const edits: Record<string, { look: LookSettings | null; retouch: RetouchSettings | null }> = {};
+      const edits: Record<string, { look: LookSettings | null; retouch: RetouchSettings | null; frame: FrameSettings | null }> = {};
       for (const t of get().items.filter((i) => ids.has(i.id))) {
         const chosen = chosenSubjects(t);
         if (chosen && settingsFor(settings, t).retouch) subjects[t.path] = chosen;
@@ -373,6 +379,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       look: null,
       upscale: null,
       maxEdge: null,
+      frame: null,
     },
     upscaler: null,
     output: { dir: null, template: "{name}", conflict: "rename" },
@@ -429,7 +436,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     },
 
     applySettings: (settings) => {
-      set({ settings });
+      // Presets are about the file; the framing stays.
+      set((state) => ({ settings: { ...settings, frame: state.settings.frame } }));
       void replan();
     },
 
@@ -514,7 +522,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     },
 
     setEdit: (patch) => {
-      perf.editStarted();
+      // Framing redraws the same view, so there's no new preview to time.
+      if (Object.keys(patch).some((k) => k !== "frame")) perf.editStarted();
       const { items, selectedId } = get();
       const selected = items.find((i) => i.id === selectedId);
       const ownPatch: OwnEdits = {};
@@ -531,6 +540,26 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       if (Object.keys(defaults).length > 0) set((state) => ({ settings: { ...state.settings, ...defaults } }));
       clearTimeout(replanTimer);
       replanTimer = setTimeout(() => void replan(), 120);
+    },
+
+    setOwnFrame: (id, frame) => {
+      set((state) => ({ items: state.items.map((i) => (i.id === id ? { ...i, own: { ...i.own, frame } } : i)) }));
+      clearTimeout(replanTimer);
+      replanTimer = setTimeout(() => void replan(), 120);
+    },
+
+    restoreFrame: (id, own, fallback) => {
+      set((state) => ({
+        settings: { ...state.settings, frame: fallback },
+        items: state.items.map((i) => {
+          if (i.id !== id) return i;
+          const next: OwnEdits = { ...i.own };
+          if (own === undefined) delete next.frame;
+          else next.frame = own;
+          return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
+        }),
+      }));
+      void replan();
     },
 
     setOwn: (id, key, own) => {

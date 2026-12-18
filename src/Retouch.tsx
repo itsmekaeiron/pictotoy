@@ -4,6 +4,7 @@ import { Check, Loader2, Plus, ScanFace, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Toggle } from "./controls";
 import { EditScope } from "./EditScope";
+import { applyTo, invert, type Affine } from "./frame";
 import { useInspectorTab } from "./inspector";
 import { ipc, type RetouchSettings, type Subject } from "./ipc";
 import { ChipGroup, Control } from "./LookStudio";
@@ -333,9 +334,10 @@ export type ViewerGeometry = { x: MotionValue<number>; y: MotionValue<number>; s
 
 /**
  * The people on the photo: a box per face (click to include or leave out), and, while adding a
- * face, a layer to drag a new box on. `k` converts source pixels to view pixels.
+ * face, a layer to drag a new box on. `map` takes source pixels to the viewer's content (through
+ * any crop, turn or straightening).
  */
-export function FaceOverlay({ geo, item, k }: { geo: ViewerGeometry; item: QueueItem; k: number }) {
+export function FaceOverlay({ geo, item, map }: { geo: ViewerGeometry; item: QueueItem; map: Affine }) {
   const choosePerson = useWorkspaceStore((s) => s.choosePerson);
   const addPerson = useWorkspaceStore((s) => s.addPerson);
   const drawing = useInspectorTab((s) => s.drawing);
@@ -353,9 +355,11 @@ export function FaceOverlay({ geo, item, k }: { geo: ViewerGeometry; item: Queue
   // Screen → source pixels.
   const toSource = (e: React.PointerEvent) => {
     const rect = layer.current!.getBoundingClientRect();
-    const s = geo.scale.get() * k;
-    return { x: (e.clientX - rect.left - geo.x.get()) / s, y: (e.clientY - rect.top - geo.y.get()) / s };
+    const s = geo.scale.get();
+    const [x, y] = applyTo(invert(map), (e.clientX - rect.left - geo.x.get()) / s, (e.clientY - rect.top - geo.y.get()) / s);
+    return { x, y };
   };
+  const k = Math.hypot(map[0], map[1]);
   const info = item.inspection?.info;
   const clampX = (v: number) => Math.min(Math.max(v, 0), info?.width ?? v);
   const clampY = (v: number) => Math.min(Math.max(v, 0), info?.height ?? v);
@@ -396,7 +400,7 @@ export function FaceOverlay({ geo, item, k }: { geo: ViewerGeometry; item: Queue
         <FaceBox
           key={`${p.subject.x},${p.subject.y},${p.subject.width}`}
           geo={geo}
-          k={k}
+          map={map}
           box={p.subject}
           label={String(i + 1)}
           on={p.on}
@@ -407,7 +411,7 @@ export function FaceOverlay({ geo, item, k }: { geo: ViewerGeometry; item: Queue
       {draft && (
         <FaceBox
           geo={geo}
-          k={k}
+          map={map}
           box={{ x: Math.min(draft.x0, draft.x1), y: Math.min(draft.y0, draft.y1), width: Math.abs(draft.x1 - draft.x0), height: Math.abs(draft.y1 - draft.y0) }}
           label="+"
           on
@@ -420,7 +424,7 @@ export function FaceOverlay({ geo, item, k }: { geo: ViewerGeometry; item: Queue
 
 function FaceBox({
   geo,
-  k,
+  map,
   box,
   label,
   on,
@@ -428,17 +432,28 @@ function FaceBox({
   onToggle,
 }: {
   geo: ViewerGeometry;
-  k: number;
+  map: Affine;
   box: Subject;
   label: string;
   on: boolean;
   interactive: boolean;
   onToggle?: () => void;
 }) {
-  const left = useTransform(() => geo.x.get() + box.x * k * geo.scale.get());
-  const top = useTransform(() => geo.y.get() + box.y * k * geo.scale.get());
-  const width = useTransform(() => box.width * k * geo.scale.get());
-  const height = useTransform(() => box.height * k * geo.scale.get());
+  // The face's box as it lands on the content (its bounds, when straightened).
+  const corners = [
+    applyTo(map, box.x, box.y),
+    applyTo(map, box.x + box.width, box.y),
+    applyTo(map, box.x, box.y + box.height),
+    applyTo(map, box.x + box.width, box.y + box.height),
+  ];
+  const bx = Math.min(...corners.map((c) => c[0]));
+  const by = Math.min(...corners.map((c) => c[1]));
+  const bw = Math.max(...corners.map((c) => c[0])) - bx;
+  const bh = Math.max(...corners.map((c) => c[1])) - by;
+  const left = useTransform(() => geo.x.get() + bx * geo.scale.get());
+  const top = useTransform(() => geo.y.get() + by * geo.scale.get());
+  const width = useTransform(() => bw * geo.scale.get());
+  const height = useTransform(() => bh * geo.scale.get());
   const name = `Person ${label}`;
   return (
     <motion.button

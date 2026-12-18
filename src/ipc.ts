@@ -1,6 +1,9 @@
 // Typed wrappers for the Rust commands. The types mirror src-tauri/src (serde camelCase).
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { FrameSettings } from "./frame";
+
+export type { FrameSettings };
 
 export type FormatId =
   | "jpeg"
@@ -198,8 +201,8 @@ export type RetouchSettings = {
   warmth: number;
 };
 
-/** One photo's own look and retouch, in place of the batch's. */
-export type PhotoEdits = { look: LookSettings | null; retouch: RetouchSettings | null };
+/** One photo's own look, retouch and frame, in place of the batch's. */
+export type PhotoEdits = { look: LookSettings | null; retouch: RetouchSettings | null; frame: FrameSettings | null };
 
 export type UpdateInfo = { current: string; latest: string; newer: boolean; url: string };
 
@@ -220,6 +223,8 @@ export type ConvertSettings = {
   upscale: UpscaleSettings | null;
   /** Shrink so the long edge is at most this many pixels (after upscaling). Never enlarges. */
   maxEdge: number | null;
+  /** Turn, flip, straighten and crop: after retouching, before the look. */
+  frame: FrameSettings | null;
 };
 
 export type Conflict = "rename" | "overwrite" | "skip";

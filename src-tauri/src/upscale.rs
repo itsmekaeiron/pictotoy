@@ -252,11 +252,11 @@ pub fn status() -> &'static UpscalerStatus {
 // ---------------------------------------------------------------------------------------------
 // Pixels.
 
-fn to_linear(v: f32) -> f32 {
+pub(crate) fn to_linear(v: f32) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-fn from_linear(v: f32) -> f32 {
+pub(crate) fn from_linear(v: f32) -> f32 {
     let v = v.max(0.0);
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
 }
@@ -684,10 +684,16 @@ pub fn fit(img: &DynamicImage, max_edge: u32) -> DynamicImage {
         DynamicImage::ImageRgba32F(b) => b.clone(),
         _ => img.to_rgba32f(),
     };
-    let out = resize(&src, ow, oh, !float);
-    let (gray, alpha) = (!img.color().has_color(), img.color().has_alpha());
-    let sixteen = img.color().bytes_per_pixel() / img.color().channel_count() == 2;
-    let rgba = DynamicImage::ImageRgba32F(out);
+    restore_depth(img, resize(&src, ow, oh, !float))
+}
+
+/// `rgba` (straight alpha; gamma-encoded unless `like` is float) in `like`'s depth and layout.
+pub(crate) fn restore_depth(like: &DynamicImage, rgba: Rgba32FImage) -> DynamicImage {
+    let float = matches!(like, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
+    let (ow, oh) = rgba.dimensions();
+    let (gray, alpha) = (!like.color().has_color(), like.color().has_alpha());
+    let sixteen = like.color().bytes_per_pixel() / like.color().channel_count() == 2;
+    let rgba = DynamicImage::ImageRgba32F(rgba);
     match (float, sixteen, gray, alpha) {
         (true, _, _, true) => rgba,
         (true, _, _, false) => {

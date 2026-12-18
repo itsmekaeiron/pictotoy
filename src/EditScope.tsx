@@ -1,10 +1,11 @@
 // Whether the look (or retouch) being edited is every photo's default or the selected photo's own.
 import { Segmented } from "./controls";
+import { frameLabel, type FrameSettings } from "./frame";
 import { lookLabel } from "./LookStudio";
 import { retouchLabel } from "./Retouch";
 import { hasOwn, useWorkspaceStore, type EditKey } from "./store";
 
-const NOUN: Record<EditKey, string> = { look: "look", retouch: "retouch" };
+const NOUN: Record<EditKey, string> = { look: "look", retouch: "retouch", frame: "framing" };
 
 export function EditScope({ kind }: { kind: EditKey }) {
   const selected = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
@@ -16,7 +17,9 @@ export function EditScope({ kind }: { kind: EditKey }) {
   const noun = NOUN[kind];
   const own = hasOwn(selected, kind);
   const describe = (v: typeof fallback) =>
-    kind === "look"
+    kind === "frame"
+      ? frameLabel(v as FrameSettings | null)
+      : kind === "look"
       ? v
         ? `the ${lookLabel(v as Parameters<typeof lookLabel>[0])} look`
         : "no look"

@@ -2602,6 +2602,136 @@ kbd {
     forced-color-adjust: none;
     border-top-color: Highlight;
   }
+
+  .crop-box {
+    border-color: Highlight;
+  }
+
+  .crop-handle::after {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
+
+/* Frame tab: the crop on the photo. Outside is dimmed by the box's own shadow; handles are the
+   square "tooth" marker; thirds show while dragging, a fine grid while straightening. */
+.crop-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.crop-box {
+  position: absolute;
+  border: 1px solid rgb(255 255 255 / 0.9);
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.35),
+    0 0 0 100vmax rgb(0 0 0 / 0.5);
+  cursor: move;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.crop-grid {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease-out;
+}
+
+.crop-thirds {
+  background:
+    linear-gradient(to right, transparent calc(100% / 3 - 0.5px), rgb(255 255 255 / 0.6) calc(100% / 3 - 0.5px), rgb(255 255 255 / 0.6) calc(100% / 3 + 0.5px), transparent calc(100% / 3 + 0.5px), transparent calc(200% / 3 - 0.5px), rgb(255 255 255 / 0.6) calc(200% / 3 - 0.5px), rgb(255 255 255 / 0.6) calc(200% / 3 + 0.5px), transparent calc(200% / 3 + 0.5px)),
+    linear-gradient(to bottom, transparent calc(100% / 3 - 0.5px), rgb(255 255 255 / 0.6) calc(100% / 3 - 0.5px), rgb(255 255 255 / 0.6) calc(100% / 3 + 0.5px), transparent calc(100% / 3 + 0.5px), transparent calc(200% / 3 - 0.5px), rgb(255 255 255 / 0.6) calc(200% / 3 - 0.5px), rgb(255 255 255 / 0.6) calc(200% / 3 + 0.5px), transparent calc(200% / 3 + 0.5px));
+}
+
+.crop-fine {
+  background:
+    repeating-linear-gradient(to right, rgb(255 255 255 / 0.35) 0 1px, transparent 1px 10%),
+    repeating-linear-gradient(to bottom, rgb(255 255 255 / 0.35) 0 1px, transparent 1px 10%);
+}
+
+.crop-box.is-dragging .crop-thirds,
+.crop-box.is-straightening .crop-fine {
+  opacity: 1;
+}
+
+/* A 24 px target around a 10 px square. */
+.crop-handle {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.crop-handle::after {
+  position: absolute;
+  inset: 7px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45);
+  content: "";
+}
+
+.crop-handle-nw { left: 0; top: 0; cursor: nwse-resize; }
+.crop-handle-n { left: 50%; top: 0; cursor: ns-resize; }
+.crop-handle-ne { left: 100%; top: 0; cursor: nesw-resize; }
+.crop-handle-e { left: 100%; top: 50%; cursor: ew-resize; }
+.crop-handle-se { left: 100%; top: 100%; cursor: nwse-resize; }
+.crop-handle-s { left: 50%; top: 100%; cursor: ns-resize; }
+.crop-handle-sw { left: 0; top: 100%; cursor: nesw-resize; }
+.crop-handle-w { left: 0; top: 50%; cursor: ew-resize; }
+
+@media (prefers-reduced-motion: reduce) {
+  .crop-grid {
+    transition: none;
+  }
+}
+
+.icon-row {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.icon-row .tool-button {
+  height: var(--size-control);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-small);
+}
+
+.chip-icon {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+}
+
+.chip-icon:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.frame-result {
+  font-variant-numeric: tabular-nums;
+}
+
+.frame-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-2) 0;
+}
+
+.frame-actions .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.frame-actions-gap {
+  flex: 1;
 }
 
 /* Performance overlay (Ctrl+Alt+P): a profiling tool, deliberately plain. */

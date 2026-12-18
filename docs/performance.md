@@ -39,3 +39,22 @@ What this says:
   ~850 ms for 7 faces: worth a look in P3 even outside the 16 ms target.
 - Switching to a photo already seen and the look tiles already meet their targets. A first visit
   to a 24 MP photo is ~170 ms (decoding); prefetching neighbors (P3) hides it.
+
+## P1: Frame tab (release build, same machine)
+
+A 6000×4000 JPEG (24 MP) turned a quarter, straightened 16.1° and cropped 1:1, plus the group
+photo with the faces anchor. The crop overlay moves on its own layer: the photo isn't redrawn
+while dragging, and the crop is saved when the pointer lifts.
+
+| Measure | Result | Target | Meets |
+| --- | --- | --- | --- |
+| Frame gap while dragging the crop (90-step drag, held) | 6.1 / 6.1 / 6.2 | no frame > 16 | yes |
+| Frame gap over five drags incl. release and saving | max 6.2 (one 127 ms frame on the very first drag, see below) | no frame > 16 | once no |
+| Frame gap leaving the tab and opening the comparison (framed result encoded) | max 24.2 | ≤ 50 | yes |
+| Frame gap while straightening | not measured (overlay was closed) | ≤ 50 | — |
+| Frame gap during the 2-photo framed batch | max 6.2 | ≤ 50 | yes |
+| Switch to a framed photo, first visit (1920×1536) | 26 | — | — |
+
+The one long frame came with the first drag on a photo following the default framing: that
+release gives the photo its own framing, re-plans, and shows a notice. That path was only
+exercised once, so it's an open item; P2 (history) changes the same code and will re-measure it.

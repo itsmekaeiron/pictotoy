@@ -101,6 +101,7 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
     }
     const tabs = useInspectorTab.getState();
     if (tabs.tab !== "convert") add("View", "tab-convert", "Show conversion settings", () => tabs.setTab("convert"), { keywords: "format quality size upscale output tab" });
+    if (tabs.tab !== "frame") add("View", "tab-frame", "Crop, turn or straighten", () => tabs.setTab("frame"), { keywords: "crop rotate turn flip mirror straighten aspect ratio square reframe tab", shortcut: "C" });
     if (tabs.tab !== "look") add("View", "tab-look", "Show looks and adjustments", () => tabs.setTab("look"), { keywords: "filter color grade edit adjust tab" });
     if (tabs.tab !== "retouch") add("View", "tab-retouch", "Show skin retouch", () => tabs.setTab("retouch"), { keywords: "face skin portrait people smooth beauty tab" });
     if (tabs.tab !== "details") add("View", "tab-details", "Show image details", () => tabs.setTab("details"), { keywords: "info warnings metadata tab" });

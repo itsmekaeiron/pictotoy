@@ -1,5 +1,6 @@
 import { animate, useMotionValue, useReducedMotion, type AnimationPlaybackControls, type MotionValue } from "motion/react";
 import { useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from "react";
+import { applyTo, invert, isAxisAligned, multiply, scaling, type Affine } from "../frame";
 import type { ViewInfo } from "../ipc";
 import { springs } from "../motion";
 import { perf } from "../perf";
@@ -13,10 +14,20 @@ export type ViewerControls = {
   toggleFitActual: () => void;
 };
 
+/**
+ * How the source is framed on screen: `m` maps the source view's pixels to content pixels, and
+ * the content is `w × h`. With `clip`, nothing outside the content is drawn (a crop).
+ */
+export type ViewFrame = { m: Affine; w: number; h: number; clip: boolean };
+
 type Props = {
   before: ViewInfo | null;
   after: ViewInfo | null;
   compare: boolean;
+  /** Framing of the source views (null: drawn as they are). */
+  frame?: ViewFrame | null;
+  /** The right side is already framed (a result), so it fills the content as it is. */
+  afterIsResult?: boolean;
   /** Changing it re-fits the image (another file was selected). */
   fitKey: string;
   controls: MutableRefObject<ViewerControls | null>;
@@ -24,7 +35,7 @@ type Props = {
   onZoom: (percent: number, fitted: boolean) => void;
   onExpired: (view: number) => void;
   compareLabel: string;
-  /** Drawn over the image; gets the image → screen mapping (screen = offset + image * scale). */
+  /** Drawn over the image; gets the content → screen mapping (screen = offset + content * scale). */
   overlay?: (geometry: { x: MotionValue<number>; y: MotionValue<number>; scale: MotionValue<number> }) => ReactNode;
   children?: ReactNode;
 };
@@ -46,7 +57,7 @@ function token(name: string) {
   return parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
 }
 
-export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExpired, compareLabel, overlay, children }: Props) {
+export function Viewer({ before, after, compare, frame: framing = null, afterIsResult = false, fitKey, controls, onZoom, onExpired, compareLabel, overlay, children }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const handleRef = useRef<HTMLDivElement>(null);
@@ -67,8 +78,8 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
   const split = useMotionValue(0.5);
 
   const standInRef = useRef<ViewInfo | null>(null);
-  const live = useRef({ before, after, compare, reduced, onZoom, onExpired });
-  live.current = { before, after, compare, reduced, onZoom, onExpired };
+  const live = useRef({ before, after, compare, reduced, onZoom, onExpired, framing, afterIsResult });
+  live.current = { before, after, compare, reduced, onZoom, onExpired, framing, afterIsResult };
 
   const draw = useRef(() => {});
   const requestDraw = useRef(() => {
@@ -91,9 +102,12 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
   // ---- geometry ------------------------------------------------------------------------------
 
   const dpr = () => window.devicePixelRatio || 1;
+  /** The content's size: the framed source, or the view itself. */
   const dims = () => {
     const v = live.current.before ?? live.current.after;
-    return v ? { w: v.width, h: v.height } : null;
+    if (!v) return null;
+    const f = live.current.framing;
+    return f ? { w: f.w, h: f.h } : { w: v.width, h: v.height };
   };
   const fitScale = () => {
     const d = dims();
@@ -210,7 +224,7 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
     if (!canvas || !ctx) return;
     const ratio = dpr();
     const { w: W, h: H } = size.current;
-    const { before, after, compare } = live.current;
+    const { before, after, compare, framing, afterIsResult } = live.current;
     const S = scale.get();
     const X = x.get();
     const Y = y.get();
@@ -221,22 +235,49 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
     const coarse: TileRef[] = [];
     const fine: TileRef[] = [];
 
-    // Both sides share the source's coordinates: a result of another size (upscaled) is drawn
-    // scaled to cover the same area.
+    // Both sides share the content's coordinates: a source view goes through the framing; a
+    // result of another size (framed, upscaled) is drawn scaled to cover the same area.
     const base = before ?? after;
-    const kOf = (v: ViewInfo) => (base && v.width > 0 ? base.width / v.width : 1);
+    const screen: Affine = [S, 0, 0, S, X, Y];
+    const toContent = (v: ViewInfo): Affine => {
+      if (framing && v === after && afterIsResult) return scaling(v.width > 0 ? framing.w / v.width : 1);
+      const k = base && v.width > 0 ? base.width / v.width : 1;
+      return framing ? multiply(framing.m, scaling(k)) : scaling(k);
+    };
+    /** View pixels → CSS pixels on screen. */
+    const placeOf = (v: ViewInfo) => multiply(screen, toContent(v));
+    const scaleOf = (m: Affine) => Math.hypot(m[0], m[1]);
+    // The content's box on screen, when it's a crop.
+    const clipBox = framing?.clip ? { x0: X, y0: Y, x1: X + framing.w * S, y1: Y + framing.h * S } : null;
 
     const drawLevel = (v: ViewInfo, level: number, left: number, right: number, smooth: boolean, missing: TileRef[]) => {
       const f = 2 ** level;
       const T = v.tile;
       const cols = Math.ceil(Math.ceil(v.width / f) / T);
       const rows = Math.ceil(Math.ceil(v.height / f) / T);
-      const unit = S * kOf(v) * f; // CSS px per level pixel
-      const tx0 = Math.max(0, Math.floor((left - X) / unit / T));
-      const tx1 = Math.min(cols - 1, Math.floor((right - X) / unit / T));
-      const ty0 = Math.max(0, Math.floor(-Y / unit / T));
-      const ty1 = Math.min(rows - 1, Math.floor((H - Y) / unit / T));
-      ctx.imageSmoothingEnabled = smooth;
+      // Level pixels → device pixels.
+      const m = multiply([ratio, 0, 0, ratio, 0, 0], multiply(placeOf(v), scaling(f)));
+      // The tiles under the visible part of the screen.
+      const inv = invert(m);
+      const top = clipBox ? Math.max(0, clipBox.y0) : 0;
+      const bottom = clipBox ? Math.min(H, clipBox.y1) : H;
+      const l = clipBox ? Math.max(left, clipBox.x0) : left;
+      const r = clipBox ? Math.min(right, clipBox.x1) : right;
+      if (r <= l || bottom <= top) return;
+      const corners = [
+        applyTo(inv, l * ratio, top * ratio),
+        applyTo(inv, r * ratio, top * ratio),
+        applyTo(inv, l * ratio, bottom * ratio),
+        applyTo(inv, r * ratio, bottom * ratio),
+      ];
+      const tx0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[0])) / T));
+      const tx1 = Math.min(cols - 1, Math.floor(Math.max(...corners.map((c) => c[0])) / T));
+      const ty0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[1])) / T));
+      const ty1 = Math.min(rows - 1, Math.floor(Math.max(...corners.map((c) => c[1])) / T));
+      const upright = isAxisAligned(m);
+      // Straightened tiles overlap by a fraction of a device pixel so their seams don't show.
+      const overlap = upright ? 0 : 0.4 / scaleOf(m);
+      ctx.imageSmoothingEnabled = smooth || !upright;
       ctx.imageSmoothingQuality = "high";
       for (let ty = ty0; ty <= ty1; ty++) {
         for (let tx = tx0; tx <= tx1; tx++) {
@@ -246,23 +287,49 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
             missing.push(ref);
             continue;
           }
-          // Snap edges to device pixels so neighbouring tiles never leave a hairline gap.
-          const dx0 = Math.round((X + tx * T * unit) * ratio);
-          const dy0 = Math.round((Y + ty * T * unit) * ratio);
-          const dx1 = Math.round((X + (tx * T + bitmap.width) * unit) * ratio);
-          const dy1 = Math.round((Y + (ty * T + bitmap.height) * unit) * ratio);
-          ctx.drawImage(bitmap, dx0, dy0, dx1 - dx0, dy1 - dy0);
+          const bw = bitmap.width;
+          const bh = bitmap.height;
+          const p00 = applyTo(m, tx * T, ty * T);
+          if (upright) {
+            // Snap corners to device pixels so neighbouring tiles never leave a hairline gap
+            // (turned and mirrored tiles too: neighbours share their corners).
+            const q00 = p00.map(Math.round);
+            const q10 = applyTo(m, tx * T + bw, ty * T).map(Math.round);
+            const q01 = applyTo(m, tx * T, ty * T + bh).map(Math.round);
+            ctx.setTransform((q10[0] - q00[0]) / bw, (q10[1] - q00[1]) / bw, (q01[0] - q00[0]) / bh, (q01[1] - q00[1]) / bh, q00[0], q00[1]);
+            ctx.drawImage(bitmap, 0, 0);
+          } else {
+            ctx.setTransform(m[0], m[1], m[2], m[3], p00[0], p00[1]);
+            ctx.drawImage(bitmap, -overlap, -overlap, bw + 2 * overlap, bh + 2 * overlap);
+          }
         }
       }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    };
+
+    const clipTo = (left: number, right: number) => {
+      let x0 = left;
+      let x1 = right;
+      let y0 = 0;
+      let y1 = H;
+      if (clipBox) {
+        x0 = Math.max(x0, clipBox.x0);
+        x1 = Math.min(x1, clipBox.x1);
+        y0 = Math.max(y0, clipBox.y0);
+        y1 = Math.min(y1, clipBox.y1);
+      }
+      ctx.beginPath();
+      const rx = Math.round(x0 * ratio);
+      const ry = Math.round(y0 * ratio);
+      ctx.rect(rx, ry, Math.max(0, Math.round(x1 * ratio) - rx), Math.max(0, Math.round(y1 * ratio) - ry));
+      ctx.clip();
     };
 
     const drawView = (v: ViewInfo, left: number, right: number) => {
       if (right <= left) return;
       ctx.save();
-      ctx.beginPath();
-      ctx.rect(Math.round(left * ratio), 0, Math.round((right - left) * ratio), Math.ceil(H * ratio));
-      ctx.clip();
-      const device = S * kOf(v) * ratio;
+      clipTo(left, right);
+      const device = scaleOf(placeOf(v)) * ratio;
       const level = clamp(Math.floor(Math.log2(1 / device)), 0, v.levels - 1);
       // The coarsest level (one or two tiles) stands in while sharper tiles load.
       if (level !== v.levels - 1) drawLevel(v, v.levels - 1, left, right, true, coarse);
@@ -276,10 +343,8 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
       const left = 0;
       const right = compare ? splitX : W;
       ctx.save();
-      ctx.beginPath();
-      ctx.rect(Math.round(left * ratio), 0, Math.round((right - left) * ratio), Math.ceil(H * ratio));
-      ctx.clip();
-      const device = S * kOf(standIn) * ratio;
+      clipTo(left, right);
+      const device = scaleOf(placeOf(standIn)) * ratio;
       const level = clamp(Math.floor(Math.log2(1 / device)), 0, standIn.levels - 1);
       drawLevel(standIn, standIn.levels - 1, left, right, true, []);
       drawLevel(standIn, level, left, right, device * 2 ** level < 1, []);
@@ -304,8 +369,10 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
     const cy = H / 2;
     const distance = (t: TileRef) => {
       const v = t.view === before?.id ? before : after;
-      const span = (v?.tile ?? 256) * 2 ** t.level * S * (v ? kOf(v) : 1);
-      return Math.hypot(X + (t.x + 0.5) * span - cx, Y + (t.y + 0.5) * span - cy);
+      if (!v) return 0;
+      const span = v.tile * 2 ** t.level;
+      const [px, py] = applyTo(placeOf(v), (t.x + 0.5) * span, (t.y + 0.5) * span);
+      return Math.hypot(px - cx, py - cy);
     };
     fine.sort((a, b) => distance(a) - distance(b));
     store.request([...coarse, ...fine]);
@@ -343,8 +410,9 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A new file, or the first view of it: fit.
-  const dimsKey = `${fitKey}|${(before ?? after)?.width}x${(before ?? after)?.height}`;
+  // A new file, the first view of it, or new content (a crop): fit.
+  const shownDims = framing ? { width: framing.w, height: framing.h } : (before ?? after);
+  const dimsKey = `${fitKey}|${shownDims?.width}x${shownDims?.height}`;
   useEffect(() => {
     fitted.current = true;
     fit(false);
@@ -367,6 +435,11 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
     store.retain(keep);
     requestDraw.current();
   }, [before, after, compare, store]);
+
+  // A new framing (turning, straightening) redraws; the content's size changing re-fits above.
+  useEffect(() => {
+    requestDraw.current();
+  }, [framing]);
 
   // Wheel and pinch need a non-passive listener to keep the page from scrolling.
   useEffect(() => {
