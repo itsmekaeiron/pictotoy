@@ -302,6 +302,18 @@
   background: var(--surface-selected);
 }
 
+/* The tooth: a square pixel marks what is selected. */
+.queue-item.is-selected::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: -1px;
+  width: var(--size-tooth);
+  height: var(--size-tooth);
+  margin-top: calc(var(--size-tooth) / -2);
+  background: var(--accent);
+}
+
 .queue-item-main {
   display: flex;
   align-items: center;
@@ -1831,8 +1843,31 @@ kbd {
 }
 
 .inspector-tab.is-active {
-  border-bottom-color: var(--accent);
   color: var(--text-primary);
+}
+
+/* The active tab wears the bowl cut: an Ink cap with a small notch of bangs. */
+.inspector-tab.is-active::before,
+.inspector-tab.is-active::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+}
+
+.inspector-tab.is-active::before {
+  left: 8px;
+  right: 8px;
+  height: 3px;
+  background: var(--text-primary);
+}
+
+.inspector-tab.is-active::after {
+  top: 3px;
+  margin-left: -4px;
+  border-top: 4px solid var(--text-primary);
+  border-right: 4px solid transparent;
+  border-left: 4px solid transparent;
 }
 
 .inspector-tab:focus-visible {
@@ -1842,9 +1877,8 @@ kbd {
 }
 
 .tab-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+  width: var(--size-tooth);
+  height: var(--size-tooth);
   background: var(--accent);
 }
 
@@ -2552,4 +2586,75 @@ kbd {
 
 .queue-own {
   flex: 0 0 auto;
+}
+
+/* Windows High Contrast: paint the motifs in system colors so selection and the active tab
+   stay visible (backgrounds of pseudo-elements are otherwise dropped). */
+@media (forced-colors: active) {
+  .queue-item.is-selected::before,
+  .inspector-tab.is-active::before,
+  .tab-dot {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .inspector-tab.is-active::after {
+    forced-color-adjust: none;
+    border-top-color: Highlight;
+  }
+}
+
+/* Performance overlay (Ctrl+Alt+P): a profiling tool, deliberately plain. */
+.perf-overlay {
+  position: fixed;
+  z-index: 60;
+  bottom: var(--space-3);
+  left: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-large);
+  background: var(--surface-panel);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--gray-950) 20%, transparent);
+  color: var(--text-primary);
+  font-size: var(--type-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.perf-overlay header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.perf-overlay header span {
+  flex: 1;
+  color: var(--text-secondary);
+}
+
+.perf-overlay button {
+  height: var(--size-control-sm);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.perf-overlay th,
+.perf-overlay td {
+  padding: 2px var(--space-2) 2px 0;
+  text-align: left;
+  font-weight: var(--weight-regular);
+  white-space: nowrap;
+}
+
+.perf-overlay tr.is-ok td:nth-child(3) {
+  color: var(--semantic-success);
+}
+
+.perf-overlay tr.is-over td:nth-child(3) {
+  color: var(--semantic-error);
+  font-weight: var(--weight-strong);
 }

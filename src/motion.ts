@@ -11,7 +11,15 @@ export const springs = {
   smooth: { type: "spring", stiffness: 260, damping: 30 },
   /** Large surfaces and settling after a gesture. */
   gentle: { type: "spring", stiffness: 170, damping: 26 },
+  /**
+   * The Totoy's wobble: under-damped, so it overshoots and settles. Only for moments (a file
+   * lands, a batch finishes, a preset is saved), always from `WOBBLE_FROM` back to 0°.
+   */
+  wobble: { type: "spring", stiffness: 420, damping: 12 },
 } as const satisfies Record<string, Transition>;
+
+/** The logo's tilt, in degrees: where a wobble starts. */
+export const WOBBLE_FROM = -8;
 
 export type SpringName = keyof typeof springs;
 

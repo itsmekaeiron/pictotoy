@@ -29,6 +29,10 @@
 
   --radius-small: 4px;
   --radius-large: 8px;
+  /* The Totoy's corner: a third of the short side, capped. Hero pieces only (drop zone,
+     empty-state mark, look tiles, goal cards, toasts); controls keep the small radii. */
+  --radius-tile: 24px;
+  --size-tooth: 6px; /* the square "pixel" that marks what is active or selected */
 
   /* Component sizes (all on the 4px grid) */
   --size-control-sm: 24px;
@@ -50,27 +54,31 @@
   --width-canvas-min: 320px;
   --width-empty-copy: 320px;
 
-  --gray-0: #ffffff;
-  --gray-50: #f8f8f7;
-  --gray-100: #f1f1ef;
-  --gray-200: #e5e5e2;
-  --gray-300: #d3d3cf;
-  --gray-400: #a7a7a1;
-  --gray-500: #6d6d67;
-  --gray-600: #62625c;
-  --gray-700: #484843;
-  --gray-800: #31312e;
-  --gray-900: #20201e;
-  --gray-950: #141412;
+  /* Warm ramp from the brand: Paper (#f5eee3) to Ink (#1c1a17). Chrome only: the area behind a
+     photo stays neutral (--surface-canvas) so colors are judged correctly. */
+  --gray-0: #fffcf7;
+  --gray-50: #f5eee3;
+  --gray-100: #ede5d8;
+  --gray-200: #e2d8c8;
+  --gray-300: #c9bdaa;
+  --gray-400: #a59a8b;
+  --gray-500: #6b635a;
+  --gray-600: #5b544c;
+  --gray-700: #46403a;
+  --gray-800: #302c28;
+  --gray-900: #1c1a17;
+  --gray-950: #12110f;
 
   --accent: #f26a21;
-  --accent-strong: #b4480f;
-  --accent-hover: #963a0a;
+  --accent-strong: #a23f0c;
+  --accent-hover: #87340a;
   --accent-contrast: #1c1a17;
   --focus-ring: #d35b1b;
-  --semantic-success: #367859;
-  --semantic-warning: #8f6420;
-  --semantic-error: #b4483f;
+  --semantic-success: #2f6a4e;
+  --semantic-warning: #7d5718;
+  --semantic-error: #a03f37;
+  --canvas-neutral: #e4e4e4;
+  --checker-neutral: #c8c8c8;
   /* Windows caption close-button hover: matches the OS so it reads as native. */
   --caption-close: #c42b1c;
   --caption-close-contrast: #ffffff;
@@ -82,18 +90,18 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --gray-0: #141412;
-    --gray-50: #1b1b19;
-    --gray-100: #222220;
-    --gray-200: #2b2b28;
-    --gray-300: #3a3a36;
-    --gray-400: #5d5d57;
-    --gray-500: #8b8b84;
-    --gray-600: #a5a59e;
-    --gray-700: #c0c0b9;
-    --gray-800: #d4d4ce;
-    --gray-900: #e7e7e2;
-    --gray-950: #f5f5f2;
+    --gray-0: #23211d;
+    --gray-50: #1c1a17;
+    --gray-100: #2c2925;
+    --gray-200: #3a3631;
+    --gray-300: #4a453f;
+    --gray-400: #6b635a;
+    --gray-500: #9a9086;
+    --gray-600: #b9afa3;
+    --gray-700: #cfc6ba;
+    --gray-800: #e2dace;
+    --gray-900: #f5eee3;
+    --gray-950: #fffcf7;
 
     --accent: #f26a21;
     --accent-strong: #ff9a5e;
@@ -103,6 +111,9 @@
     --semantic-success: #83c39f;
     --semantic-warning: #dfb86e;
     --semantic-error: #ec8b80;
+    --canvas-neutral: #262626;
+    --checker-neutral: #404040;
+    --surface-hover-dark: var(--gray-100);
 
     color-scheme: dark;
   }
@@ -112,10 +123,10 @@
   --surface-app: var(--gray-50);
   --surface-panel: var(--gray-0);
   --surface-muted: var(--gray-100);
-  --surface-hover: var(--gray-50);
+  --surface-hover: var(--surface-hover-dark, var(--gray-50));
   --surface-selected: color-mix(in srgb, var(--accent) 9%, var(--surface-panel));
-  --surface-canvas: var(--gray-100);
-  --checker-a: color-mix(in srgb, var(--gray-400) 14%, transparent);
+  --surface-canvas: var(--canvas-neutral);
+  --checker-a: color-mix(in srgb, var(--checker-neutral) 40%, transparent);
 
   --text-primary: var(--gray-900);
   --text-secondary: var(--gray-600);

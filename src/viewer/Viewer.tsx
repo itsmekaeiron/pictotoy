@@ -2,6 +2,7 @@ import { animate, useMotionValue, useReducedMotion, type AnimationPlaybackContro
 import { useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from "react";
 import type { ViewInfo } from "../ipc";
 import { springs } from "../motion";
+import { perf } from "../perf";
 import { glide } from "./glide";
 import { TileStore, canvasColorSpace, type TileRef } from "./tiles";
 
@@ -285,7 +286,11 @@ export function Viewer({ before, after, compare, fitKey, controls, onZoom, onExp
       ctx.restore();
     }
     const fineBefore = fine.length;
-    if (before) drawView(before, 0, compare ? splitX : W);
+    if (before) {
+      drawView(before, 0, compare ? splitX : W);
+      const placeholderMissing = coarse.some((t) => t.view === before.id);
+      perf.viewDrawn(before.id, fine.length === fineBefore && !placeholderMissing, !placeholderMissing);
+    }
     // Once the new view has everything on screen, drop the stand-in.
     if (before && standIn && fine.length === fineBefore && coarse.every((t) => t.view !== before.id)) {
       standInRef.current = null;

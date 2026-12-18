@@ -56,6 +56,7 @@ import { LookPanel, lookLabel } from "./LookStudio";
 import { FaceOverlay, RetouchPanel, retouchLabel } from "./Retouch";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { springs, useSpring } from "./motion";
+import { PerfOverlay } from "./PerfOverlay";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { chosenSubjects, editsInView, hasOwn, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
@@ -200,6 +201,7 @@ function App() {
             />
             <AboutDialog />
             <Toast />
+            <PerfOverlay />
           </section>
         ) : (
           <div className="browser-notice">

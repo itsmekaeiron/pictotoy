@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Segmented } from "./controls";
 import { EditScope } from "./EditScope";
 import { ipc, type BandRecipe, type LookId, type LookSettings, type Recipe } from "./ipc";
+import { perf } from "./perf";
 import { CUSTOM_LOOK, EMPTY_BAND, HUE_TRACK, LOOKS, SEASONS, hueColor, hueName, lookById, type Look, type SeasonId } from "./looks";
 import { editsInView, useWorkspaceStore } from "./store";
 
@@ -46,12 +47,17 @@ export function useLookPreviews(path: string | null) {
   const [urls, setUrls] = useState<string[] | null>(() => (path && lookPreviewCache.get(path)) || null);
   useEffect(() => {
     if (!path) return setUrls(null);
+    const done = perf.start("lookGrid");
     const cached = lookPreviewCache.get(path);
-    if (cached) return setUrls(cached);
+    if (cached) {
+      done();
+      return setUrls(cached);
+    }
     let live = true;
     setUrls(null);
     ipc.lookPreviews(path, LOOK_PREVIEW_EDGE).then(
       (next) => {
+        if (live) done();
         lookPreviewCache.set(path, next);
         if (lookPreviewCache.size > 6) {
           const [oldest, old] = lookPreviewCache.entries().next().value!;

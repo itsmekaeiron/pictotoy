@@ -1,5 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { create } from "zustand";
+import { perf } from "./perf";
 import {
   ipc,
   toUiError,
@@ -513,6 +514,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     },
 
     setEdit: (patch) => {
+      perf.editStarted();
       const { items, selectedId } = get();
       const selected = items.find((i) => i.id === selectedId);
       const ownPatch: OwnEdits = {};
@@ -578,12 +580,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       }
     },
 
-    choosePerson: (id, index, on) =>
+    choosePerson: (id, index, on) => {
+      perf.editStarted();
       set((state) => ({
         items: state.items.map((i) =>
           i.id === id && i.people ? { ...i, people: i.people.map((p, n) => (index === null || n === index ? { ...p, on } : p)) } : i,
         ),
-      })),
+      }));
+    },
 
     addPerson: (id, subject) =>
       set((state) => ({
@@ -615,13 +619,17 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       set({ items: [], selectedId: null });
     },
 
-    selectItem: (selectedId) => set({ selectedId }),
+    selectItem: (selectedId) => {
+      if (selectedId !== get().selectedId) perf.switchStarted();
+      set({ selectedId });
+    },
 
     selectAdjacent: (delta) => {
       const { items, selectedId } = get();
       if (items.length === 0) return;
       const index = items.findIndex((item) => item.id === selectedId);
       const next = index < 0 ? 0 : Math.max(0, Math.min(items.length - 1, index + delta));
+      if (items[next].id !== selectedId) perf.switchStarted();
       set({ selectedId: items[next].id });
     },
 
