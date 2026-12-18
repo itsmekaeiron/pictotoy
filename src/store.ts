@@ -225,8 +225,24 @@ function writeUpdatePrefs(prefs: UpdatePrefs) {
   localStorage.setItem(UPDATE_KEY, JSON.stringify(prefs));
 }
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
-  const patchItem = (id: string, patch: Partial<QueueItem>) =>
-    set((state) => ({ items: state.items.map((item) => (item.id === id ? { ...item, ...patch } : item)) }));
+  // Inspection results for a big folder arrive hundreds at a time: apply them once per frame,
+  // so the queue renders once per frame rather than once per file.
+  let patches = new Map<string, Partial<QueueItem>>();
+  let patchFrame: ReturnType<typeof setTimeout> | number = 0;
+  // Outside a browser (tests) a timer stands in for the frame.
+  const raf = typeof requestAnimationFrame === "function";
+  const flushPatches = () => {
+    if (patchFrame) (raf ? cancelAnimationFrame(patchFrame as number) : clearTimeout(patchFrame));
+    patchFrame = 0;
+    if (patches.size === 0) return;
+    const batch = patches;
+    patches = new Map();
+    set((state) => ({ items: state.items.map((item) => (batch.has(item.id) ? { ...item, ...batch.get(item.id) } : item)) }));
+  };
+  const patchItem = (id: string, patch: Partial<QueueItem>) => {
+    patches.set(id, { ...patches.get(id), ...patch });
+    if (!patchFrame) patchFrame = raf ? requestAnimationFrame(flushPatches) : setTimeout(flushPatches, 16);
+  };
 
   // ---- history ----
   let entryId = 0;
@@ -572,6 +588,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
         }
       };
       await Promise.all([worker(), worker(), worker()]);
+      flushPatches();
       await replan();
     },
 

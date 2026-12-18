@@ -5,6 +5,7 @@ import type { ViewInfo } from "../ipc";
 import { springs } from "../motion";
 import { perf } from "../perf";
 import { glide } from "./glide";
+import { GpuLook, gpuAvailable, type GpuGrade } from "./gpuLook";
 import { TileStore, canvasColorSpace, type TileRef } from "./tiles";
 
 export type ViewerControls = {
@@ -28,6 +29,8 @@ type Props = {
   frame?: ViewFrame | null;
   /** The right side is already framed (a result), so it fills the content as it is. */
   afterIsResult?: boolean;
+  /** A look applied on the GPU to what's drawn (not while comparing). */
+  grade?: GpuGrade | null;
   /** Changing it re-fits the image (another file was selected). */
   fitKey: string;
   controls: MutableRefObject<ViewerControls | null>;
@@ -57,9 +60,11 @@ function token(name: string) {
   return parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0;
 }
 
-export function Viewer({ before, after, compare, frame: framing = null, afterIsResult = false, fitKey, controls, onZoom, onExpired, compareLabel, overlay, children }: Props) {
+export function Viewer({ before, after, compare, frame: framing = null, afterIsResult = false, grade = null, fitKey, controls, onZoom, onExpired, compareLabel, overlay, children }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const glCanvasRef = useRef<HTMLCanvasElement>(null);
+  const gpu = useRef<GpuLook | null>(null);
   const handleRef = useRef<HTMLDivElement>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
   const size = useRef({ w: 0, h: 0 });
@@ -78,8 +83,9 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
   const split = useMotionValue(0.5);
 
   const standInRef = useRef<ViewInfo | null>(null);
-  const live = useRef({ before, after, compare, reduced, onZoom, onExpired, framing, afterIsResult });
-  live.current = { before, after, compare, reduced, onZoom, onExpired, framing, afterIsResult };
+  const graded = !!grade && !compare && gpuAvailable;
+  const live = useRef({ before, after, compare, reduced, onZoom, onExpired, framing, afterIsResult, grade: graded ? grade : null });
+  live.current = { before, after, compare, reduced, onZoom, onExpired, framing, afterIsResult, grade: graded ? grade : null };
 
   const draw = useRef(() => {});
   const requestDraw = useRef(() => {
@@ -224,7 +230,7 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
     if (!canvas || !ctx) return;
     const ratio = dpr();
     const { w: W, h: H } = size.current;
-    const { before, after, compare, framing, afterIsResult } = live.current;
+    const { before, after, compare, framing, afterIsResult, grade } = live.current;
     const S = scale.get();
     const X = x.get();
     const Y = y.get();
@@ -351,10 +357,24 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
       ctx.restore();
     }
     const fineBefore = fine.length;
+    if (before) drawView(before, 0, compare ? splitX : W);
+    // The look on the GPU: the canvas as drawn, through the look's table.
+    let gpuShown = false;
+    if (grade && glCanvasRef.current) {
+      try {
+        if (!gpu.current || gpu.current.lost) gpu.current = new GpuLook(glCanvasRef.current);
+        gpu.current.setSource(canvas);
+        gpu.current.render(grade);
+        gpuShown = true;
+      } catch {
+        gpu.current = null;
+      }
+    }
     if (before) {
-      drawView(before, 0, compare ? splitX : W);
       const placeholderMissing = coarse.some((t) => t.view === before.id);
-      perf.viewDrawn(before.id, fine.length === fineBefore && !placeholderMissing, !placeholderMissing);
+      // Each grade is a picture of its own, for timing edits.
+      const picture = gpuShown && grade ? `${before.id}|${grade.lut.key}|${grade.strength}` : before.id;
+      perf.viewDrawn(picture, fine.length === fineBefore && !placeholderMissing, !placeholderMissing);
     }
     // Once the new view has everything on screen, drop the stand-in.
     if (before && standIn && fine.length === fineBefore && coarse.every((t) => t.view !== before.id)) {
@@ -389,6 +409,11 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
       const ratio = dpr();
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
+      const gl = glCanvasRef.current;
+      if (gl) {
+        gl.width = canvas.width;
+        gl.height = canvas.height;
+      }
       if (fitted.current) fit(false);
       else {
         const b = bounds(scale.get());
@@ -437,9 +462,25 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
   }, [before, after, compare, store]);
 
   // A new framing (turning, straightening) redraws; the content's size changing re-fits above.
+  // So does another grade: the strength slider only changes a uniform.
   useEffect(() => {
     requestDraw.current();
-  }, [framing]);
+  }, [framing, graded, grade]);
+  // Build the GPU program up front: compiling it on the first look would delay that look.
+  useEffect(() => {
+    if (gpuAvailable && glCanvasRef.current) {
+      try {
+        gpu.current = new GpuLook(glCanvasRef.current);
+      } catch {
+        gpu.current = null;
+      }
+    }
+    // Not disposed: a lost context can't come back on the same canvas (StrictMode remounts);
+    // it goes with the canvas.
+    return () => {
+      gpu.current = null;
+    };
+  }, []);
 
   // Wheel and pinch need a non-passive listener to keep the page from scrolling.
   useEffect(() => {
@@ -560,7 +601,21 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
       onPointerCancel={onPointerUp}
       onDoubleClick={onDoubleClick}
     >
-      <canvas ref={canvasRef} className="viewer-canvas" role="img" aria-label={compare ? compareLabel : "Image preview"} />
+      <canvas
+        ref={canvasRef}
+        className={`viewer-canvas${graded ? " source-hidden" : ""}`}
+        role="img"
+        aria-label={compare ? compareLabel : "Image preview"}
+        aria-hidden={graded || undefined}
+      />
+      <canvas
+        ref={glCanvasRef}
+        className="viewer-canvas graded"
+        style={graded ? undefined : { display: "none" }}
+        role={graded ? "img" : undefined}
+        aria-label={graded ? "Image preview" : undefined}
+        aria-hidden={graded ? undefined : true}
+      />
       {compare && (
         <div
           ref={handleRef}

@@ -532,6 +532,17 @@
   height: 100%;
 }
 
+/* The look on the GPU: drawn over the 2D canvas, which it reads from. */
+.viewer-canvas.graded {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.viewer-canvas.source-hidden {
+  visibility: hidden;
+}
+
 .viewer-status {
   position: absolute;
   inset: 0;

@@ -36,7 +36,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import {
   inDesktopApp,
@@ -66,7 +66,10 @@ import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { entryTitle } from "./history";
 import { chosenSubjects, editsInView, hasOwn, hasPhotoEdits, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
+import { QUEUE_WINDOW_MIN, queueWindow, revealTop } from "./queueWindow";
 import { viewerControls } from "./viewer/controls";
+import type { GpuGrade, GpuLut } from "./viewer/gpuLook";
+import { cachedLut, checkGpu, gpuUsable, loadLut, lutKey, useGpuCheck } from "./viewer/lutCache";
 import { displaySpace } from "./viewer/tiles";
 import { Viewer } from "./viewer/Viewer";
 
@@ -377,7 +380,9 @@ function metaLine(item: QueueItem, paused: boolean) {
   }
 }
 
-function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number; onDragStart: () => void }) {
+// Memoized: with hundreds of files, a change to one row (inspected, converting) re-renders only it.
+// `still`: rows of a windowed queue mount and unmount as it scrolls, so they don't fly in or out.
+const QueueRow = memo(function QueueRow({ item, index, onDragStart, still = false }: { item: QueueItem; index: number; onDragStart: () => void; still?: boolean }) {
   const selected = useWorkspaceStore((s) => s.selectedId === item.id);
   const paused = useWorkspaceStore((s) => s.paused);
   const removeItem = useWorkspaceStore((s) => s.removeItem);
@@ -399,9 +404,9 @@ function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number
       id={item.id}
       onDragStart={onDragStart}
       // New files fly in from the canvas side; a small per-row delay lets a drop read as a stream.
-      initial={reduced ? { opacity: 0 } : { opacity: 0, x: 48, scale: 0.97 }}
+      initial={still ? false : reduced ? { opacity: 0 } : { opacity: 0, x: 48, scale: 0.97 }}
       animate={{ opacity: 1, x: 0, scale: 1, transition: { ...smooth, delay: reduced ? 0 : Math.min(index, 12) * 0.02 } }}
-      exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, height: 0, transition: snappy }}
+      exit={still ? undefined : reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, height: 0, transition: snappy }}
       whileDrag={reduced ? undefined : { scale: 1.02 }}
       transition={snappy}
       className={`queue-item${selected ? " is-selected" : ""}${item.status === "failed" || item.status === "unreadable" ? " is-failed" : ""}`}
@@ -493,13 +498,23 @@ function QueueRow({ item, index, onDragStart }: { item: QueueItem; index: number
       {active && <ProgressBar value={item.progress ?? 0} label={`${item.name} progress`} muted={paused || item.paused} />}
     </Reorder.Item>
   );
-}
+});
 
 function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; onBrowseFolder: () => void }) {
   const items = useWorkspaceStore((s) => s.items);
   const reorder = useWorkspaceStore((s) => s.reorder);
   const beginReorder = useWorkspaceStore((s) => s.beginReorder);
   const clearQueue = useWorkspaceStore((s) => s.clearQueue);
+  const selectedId = useWorkspaceStore((s) => s.selectedId);
+  const { scrollRef, range, padTop, padBottom, reveal } = useQueueWindow(items.length);
+  const shown = range ? items.slice(range[0], range[1]) : items;
+  const offset = range ? range[0] : 0;
+  // A photo selected off screen (undo, the command palette) scrolls into view.
+  useEffect(() => {
+    const at = items.findIndex((i) => i.id === selectedId);
+    if (at >= 0) reveal(at);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
 
   return (
     <aside className="queue-panel" aria-label="File queue">
@@ -535,7 +550,7 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
         </div>
       </div>
 
-      <motion.div className="queue-content" layoutScroll>
+      <motion.div className="queue-content" layoutScroll ref={scrollRef}>
         {items.length === 0 ? (
           <div className="queue-empty">
             <div className="empty-icon">
@@ -558,13 +573,18 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
             values={items}
             onReorder={reorder}
             className="queue-list"
+            style={range ? { paddingTop: padTop, paddingBottom: padBottom } : undefined}
             aria-label="Queued images. Drag or press Alt+Arrow keys to reorder."
           >
-            <AnimatePresence initial={false}>
-              {items.map((item, index) => (
-                <QueueRow key={item.id} item={item} index={index} onDragStart={beginReorder} />
-              ))}
-            </AnimatePresence>
+            {range ? (
+              shown.map((item, index) => <QueueRow key={item.id} item={item} index={offset + index} onDragStart={beginReorder} still />)
+            ) : (
+              <AnimatePresence initial={false}>
+                {shown.map((item, index) => (
+                  <QueueRow key={item.id} item={item} index={offset + index} onDragStart={beginReorder} />
+                ))}
+              </AnimatePresence>
+            )}
           </Reorder.Group>
         )}
       </motion.div>
@@ -628,6 +648,61 @@ function HistoryButtons() {
   );
 }
 
+/**
+ * The rows of a long queue that are on screen. Rows are all one height, so the window is
+ * worked out from the scroll position; the rest is padding. Reorder keeps rows that aren't
+ * rendered in their places, and dragging works within what's shown.
+ */
+function useQueueWindow(count: number) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, height: 800 });
+  const pitch = useRef(0);
+  const windowed = count > QUEUE_WINDOW_MIN;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !windowed) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      // One row's height plus the gap between rows.
+      const row = el.querySelector<HTMLElement>(".queue-item");
+      if (row) pitch.current = row.offsetHeight + (parseFloat(getComputedStyle(row.parentElement!).rowGap) || 0);
+      setView({ top: el.scrollTop, height: el.clientHeight });
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const observer = new ResizeObserver(onScroll);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [windowed]);
+  const p = pitch.current || 61;
+  const w = queueWindow(count, view.top, view.height, p);
+  const reveal = (index: number) => {
+    const el = scrollRef.current;
+    if (el && w) el.scrollTop = revealTop(index, el.scrollTop, el.clientHeight, p);
+  };
+  return {
+    scrollRef,
+    range: w ? ([w.start, w.end] as const) : null,
+    padTop: w?.padTop ?? 0,
+    padBottom: w?.padBottom ?? 0,
+    reveal,
+  };
+}
+
+/** Orders retouch previews: Rust gives up on older ones still running. */
+let retouchTicket = 0;
+
+/** How long a photo shows before its neighbors are decoded in the background. */
+const PREFETCH_DELAY_MS = 250;
+
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
   const item = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
   // This photo's settings: the defaults, with its own look and retouch if it has them.
@@ -687,8 +762,24 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
     };
   }, [path, reload]);
 
-  // The look, live: a view sharing the original's pixels, graded tile by tile as it's drawn, so
-  // picking a look or dragging its strength shows at once.
+  // Once this photo shows, open its neighbors in the queue in the background, so stepping to
+  // the next or previous one finds it decoded (Rust shares a decode already under way).
+  const shownId = before.value?.id;
+  useEffect(() => {
+    if (shownId === undefined || !item) return;
+    const timer = setTimeout(() => {
+      const { items } = useWorkspaceStore.getState();
+      const at = items.findIndex((i) => i.id === item.id);
+      for (const neighbor of [items[at + 1], items[at - 1]]) {
+        if (neighbor?.inspection && neighbor.status !== "failed") void ipc.openView(neighbor.path, displaySpace).catch(() => {});
+      }
+    }, PREFETCH_DELAY_MS);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownId]);
+
+  // The look, live: on the GPU (below), or a view sharing the original's pixels, graded tile by
+  // tile as it's drawn.
   const baseId = before.value?.id;
   // Retouching: first at a level where faces are small (quick, while sliders move), then at full
   // resolution once the settings rest.
@@ -700,8 +791,9 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
     }
     let cancelled = false;
     setRetouchBusy(true);
+    const ticket = ++retouchTicket;
     const open = (full: boolean) =>
-      ipc.openRetouchView(baseId, retouch, subjects, color, full, displaySpace).then(
+      ipc.openRetouchView(baseId, retouch, subjects, color, full, displaySpace, ticket).then(
         (view) => {
           if (cancelled) return;
           setRetouched({ base: baseId, view });
@@ -722,8 +814,45 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   // Another photo's retouch is never shown, not even for a moment.
   const retouched = retouchKey && retouchedOf && retouchedOf.base === baseId ? retouchedOf.view : null;
   const lookBase = retouched?.id ?? baseId;
+  // The look on the GPU: the viewer grades what it draws through the look's table, so the
+  // strength slider is a uniform and another look is a table swap. HDR views, a GPU that failed
+  // its check, and the comparison (whose stand-in is the edited view) grade on the CPU.
+  const gpuCheck = useGpuCheck();
+  const onGpu = !!look && gpuUsable(gpuCheck) && !before.value?.hdr;
+  const wantedLut = onGpu && look ? lutKey(look, color) : null;
+  const [lut, setLut] = useState<GpuLut | null>(null);
+  const [lutFailed, setLutFailed] = useState<string | null>(null);
   useEffect(() => {
-    if (lookBase === undefined || !look) {
+    if (!wantedLut || !look) return;
+    const hit = cachedLut(wantedLut);
+    if (hit) {
+      setLut(hit);
+      return;
+    }
+    let cancelled = false;
+    // The last table stays on screen until this one arrives; a stale one is dropped.
+    loadLut(look, color).then(
+      (loaded) => {
+        if (cancelled) return;
+        setLut(loaded);
+        setLutFailed(null);
+        void checkGpu(look, color, loaded);
+      },
+      () => !cancelled && setLutFailed(wantedLut),
+    );
+    return () => {
+      cancelled = true;
+    };
+    // wantedLut stands in for look and color (strength isn't in the table).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantedLut]);
+  const gpuFailed = !!wantedLut && lutFailed === wantedLut;
+  const gpuGrade: GpuGrade | null = onGpu && look && lut && !gpuFailed ? { lut, strength: look.strength / 100 } : null;
+  // The CPU grades when the GPU can't, and for the comparison's stand-in. Not while the first
+  // table bakes: its view would be graded twice for a frame once the table arrives.
+  const cpuLook = !!look && (!onGpu || gpuFailed || compare);
+  useEffect(() => {
+    if (lookBase === undefined || !look || !cpuLook) {
       setGraded(null);
       return;
     }
@@ -736,8 +865,8 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lookBase, lookKey, color]);
-  const edited = look && graded ? graded : retouched;
+  }, [lookBase, lookKey, color, cpuLook]);
+  const edited = look && graded && cpuLook ? graded : retouched;
   // Framing: while the Frame tab is open the whole photo shows with the crop on it (and no
   // comparison); otherwise both sides show the crop.
   const editingFrame = tab === "frame" && !!item?.inspection;
@@ -923,6 +1052,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
             after={comparing ? (after.loading && edited ? edited : (after.value?.view ?? null)) : null}
             afterIsResult={!(after.loading && edited)}
             frame={framing?.view ?? null}
+            grade={gpuGrade && !cpuLook ? gpuGrade : null}
             compare={comparing}
             fitKey={item.id}
             controls={controls}

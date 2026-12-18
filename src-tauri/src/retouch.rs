@@ -78,12 +78,30 @@ pub fn apply_display(img: &mut RgbaImage, display_p3: bool, color: bool, s: &Ret
 /// The retouched parts of an 8-bit display image (sRGB or Display P3), as patches to lay over
 /// it: the viewer's preview. Patch corners are multiples of `align` where the image allows.
 pub fn display_patches(img: &RgbaImage, display_p3: bool, color: bool, s: &RetouchSettings, subjects: &[Subject], align: u32) -> Vec<(u32, u32, RgbaImage)> {
+    display_patches_unless(img, display_p3, color, s, subjects, align, &|| false).unwrap_or_default()
+}
+
+/// `display_patches`, given up (`None`) as soon as `stale` says a newer preview is wanted;
+/// it's asked before each region around the faces.
+#[allow(clippy::too_many_arguments)]
+pub fn display_patches_unless(
+    img: &RgbaImage,
+    display_p3: bool,
+    color: bool,
+    s: &RetouchSettings,
+    subjects: &[Subject],
+    align: u32,
+    stale: &dyn Fn() -> bool,
+) -> Option<Vec<(u32, u32, RgbaImage)>> {
     let mut patches = Vec::new();
     if s.is_neutral() || subjects.is_empty() {
-        return patches;
+        return Some(patches);
     }
     let lin = looks::srgb_lut();
     for region in regions(subjects, img.width(), img.height(), align) {
+        if stale() {
+            return None;
+        }
         let (w, h) = (region.w as usize, region.h as usize);
         let mut px: Vec<[f32; 4]> = Vec::with_capacity(w * h);
         for y in region.y..region.y + region.h {
@@ -112,7 +130,7 @@ pub fn display_patches(img: &RgbaImage, display_p3: bool, color: bool, s: &Retou
         });
         patches.push((region.x, region.y, patch));
     }
-    patches
+    Some(patches)
 }
 
 // ---- Regions: the part of the image around each face, merged where they overlap.

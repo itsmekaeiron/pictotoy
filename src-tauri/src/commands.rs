@@ -282,10 +282,11 @@ pub async fn open_retouch_view(
     color: bool,
     full: bool,
     space: DisplaySpace,
+    ticket: Option<u64>,
     views: State<'_, Arc<Views>>,
 ) -> Result<ViewInfo> {
     let views = views.inner().clone();
-    blocking(move || views.open_retouch(base, &retouch, &subjects, color, full, space)).await
+    blocking(move || views.open_retouch(base, &retouch, &subjects, color, full, space, ticket)).await
 }
 
 /// One tile of a view: width and height (u32 LE each), then raw RGBA. Off the main thread:
@@ -300,6 +301,29 @@ pub async fn view_tile(id: u64, level: u32, x: u32, y: u32, views: State<'_, Arc
 #[tauri::command]
 pub fn look_recipes() -> Vec<crate::looks::Recipe> {
     crate::looks::recipes()
+}
+
+/// A look as a 3D table for the viewer's GPU preview (`looks::bake_lut`): little-endian f32
+/// RGB, `lut::LUT_SIZE`³ nodes.
+#[tauri::command]
+pub async fn look_lut(look: crate::looks::LookSettings, color: bool, space: DisplaySpace) -> Result<Response> {
+    blocking(move || {
+        let lut = crate::looks::bake_lut(&look, space == DisplaySpace::DisplayP3, color, crate::lut::LUT_SIZE);
+        Ok(Response::new(lut.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()))
+    })
+    .await
+}
+
+/// The colors the GPU preview is checked with: RGBA, `lut::PROBE_SIDE`² pixels.
+#[tauri::command]
+pub fn lut_probe() -> Response {
+    Response::new(crate::lut::probe())
+}
+
+/// How far the GPU's rendering of the probe (RGBA) is from the CPU's, in ΔE2000.
+#[tauri::command]
+pub async fn check_gpu_look(look: crate::looks::LookSettings, color: bool, space: DisplaySpace, gpu: Vec<u8>) -> Result<crate::lut::Agreement> {
+    blocking(move || Ok(crate::lut::agreement(&look, space == DisplaySpace::DisplayP3, color, &crate::lut::probe(), &gpu))).await
 }
 
 /// A live preview of a look on an open view: tiles are graded as they're requested.

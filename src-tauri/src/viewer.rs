@@ -118,6 +118,12 @@ struct Entry {
 #[derive(Default)]
 pub struct Views {
     inner: Mutex<Inner>,
+    /// Files being decoded: a second request for one (a prefetch, then the click) waits for the
+    /// first instead of decoding again.
+    opening: Mutex<std::collections::HashSet<String>>,
+    opened: std::sync::Condvar,
+    /// The newest retouch preview asked for: older ones still running give up.
+    retouch_ticket: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
@@ -240,14 +246,30 @@ impl Views {
     /// A view of the file at `path` as it is.
     pub fn open(&self, path: &Path, space: DisplaySpace) -> Result<ViewInfo> {
         let key = format!("file|{}|{:?}|{space:?}", path.display(), modified(path));
-        if let Some((info, _)) = self.cached(&key) {
-            return Ok(info);
+        {
+            let mut opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
+            while opening.contains(&key) {
+                opening = self.opened.wait(opening).unwrap_or_else(|e| e.into_inner());
+            }
+            if let Some((info, _)) = self.cached(&key) {
+                return Ok(info);
+            }
+            opening.insert(key.clone());
         }
+        // Done opening, however it ends (a decoder panic included).
+        struct Opening<'a>(&'a Views, &'a str);
+        impl Drop for Opening<'_> {
+            fn drop(&mut self) {
+                self.0.opening.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
+                self.0.opened.notify_all();
+            }
+        }
+        let _opening = Opening(self, &key);
         let opened = codecs::open_shared(path)?;
         let decoded = &opened.decoded;
         let hdr = is_hdr(decoded);
         let view = build(&decoded.image, decoded.meta.icc.as_deref(), decoded.info.cicp, space);
-        Ok(self.insert(key, view, hdr, None))
+        Ok(self.insert(key.clone(), view, hdr, None))
     }
 
     /// A live preview of `look` on an open view (`base`): its tiles are graded as they're
@@ -271,7 +293,28 @@ impl Views {
     /// `subjects` retouched. Quick (`full` false): retouched at the finest level where faces
     /// are at most ~360 px wide, and every coarser level from that; finer levels show the
     /// original until a full preview replaces this one. HDR views are returned as they are.
-    pub fn open_retouch(&self, base: u64, s: &RetouchSettings, subjects: &[Subject], color: bool, full: bool, space: DisplaySpace) -> Result<ViewInfo> {
+    ///
+    /// `ticket` orders previews: one whose ticket is older than the newest asked for is
+    /// cancelled (`Error::Cancelled`), before it starts or between faces.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_retouch(
+        &self,
+        base: u64,
+        s: &RetouchSettings,
+        subjects: &[Subject],
+        color: bool,
+        full: bool,
+        space: DisplaySpace,
+        ticket: Option<u64>,
+    ) -> Result<ViewInfo> {
+        use std::sync::atomic::Ordering;
+        let stale = || ticket.is_some_and(|t| self.retouch_ticket.load(Ordering::Relaxed) > t);
+        if let Some(t) = ticket {
+            self.retouch_ticket.fetch_max(t, Ordering::Relaxed);
+        }
+        if stale() {
+            return Err(Error::Cancelled);
+        }
         let key = format!("retouch|{base}|{s:?}|{}|{color}|{full}|{space:?}", serde_json::to_string(subjects).unwrap_or_default());
         if let Some((info, _)) = self.cached(&key) {
             return Ok(info);
@@ -305,7 +348,8 @@ impl Views {
         // Align patches so they halve cleanly into the coarser levels.
         let align = 1u32 << (last - first).min(6);
         let display_p3 = space == DisplaySpace::DisplayP3;
-        let mut level: Vec<Patch> = retouch::display_patches(&view.levels[first], display_p3, color, s, &scaled, align)
+        let mut level: Vec<Patch> = retouch::display_patches_unless(&view.levels[first], display_p3, color, s, &scaled, align, &stale)
+            .ok_or(Error::Cancelled)?
             .into_iter()
             .map(|(x, y, img)| Patch { x, y, img })
             .collect();
@@ -601,6 +645,26 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_file_twice_at_once_decodes_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.png");
+        RgbaImage::from_fn(900, 700, |x, y| image::Rgba([x as u8, y as u8, 7, 255])).save(&path).unwrap();
+        let views = Views::default();
+        // A prefetch and the click that selects the photo, at the same time.
+        let ids: Vec<u64> = std::thread::scope(|s| {
+            let a = s.spawn(|| views.open(&path, DisplaySpace::Srgb).unwrap().id);
+            let b = s.spawn(|| views.open(&path, DisplaySpace::Srgb).unwrap().id);
+            vec![a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(views.lock().entries.len(), 1);
+        // A file that can't be opened doesn't block the next attempt.
+        let missing = dir.path().join("missing.png");
+        assert!(views.open(&missing, DisplaySpace::Srgb).is_err());
+        assert!(views.open(&missing, DisplaySpace::Srgb).is_err());
+    }
+
+    #[test]
     fn lossy_result_reports_size_and_psnr_lossless_result_is_exact() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p.png");
@@ -681,8 +745,8 @@ mod tests {
         let views = Views::default();
         let base = views.open(&path, DisplaySpace::Srgb).unwrap();
         let s = RetouchSettings { smooth: 100, texture: 50, even: 50, brighten: 30, glow: 40, warmth: 0 };
-        let full = views.open_retouch(base.id, &s, &[face], true, true, DisplaySpace::Srgb).unwrap();
-        let quick = views.open_retouch(base.id, &s, &[face], true, false, DisplaySpace::Srgb).unwrap();
+        let full = views.open_retouch(base.id, &s, &[face], true, true, DisplaySpace::Srgb, None).unwrap();
+        let quick = views.open_retouch(base.id, &s, &[face], true, false, DisplaySpace::Srgb, None).unwrap();
         assert_ne!(full.id, base.id);
         assert_eq!((full.width, full.height, full.levels), (base.width, base.height, base.levels));
         let px = |id: u64, x: u32, y: u32| {
@@ -707,7 +771,13 @@ mod tests {
         assert_ne!(views.tile(graded.id, 0, 0, 0).unwrap(), views.tile(full.id, 0, 0, 0).unwrap());
         // Nothing to do gives the base view back.
         let none = RetouchSettings { smooth: 0, texture: 50, even: 0, brighten: 0, glow: 0, warmth: 0 };
-        assert_eq!(views.open_retouch(base.id, &none, &[face], true, true, DisplaySpace::Srgb).unwrap().id, base.id);
+        assert_eq!(views.open_retouch(base.id, &none, &[face], true, true, DisplaySpace::Srgb, None).unwrap().id, base.id);
+        // Once a newer preview is asked for, an older one still to come is cancelled.
+        let s2 = RetouchSettings { smooth: 60, ..s };
+        assert!(views.open_retouch(base.id, &s2, &[face], true, true, DisplaySpace::Srgb, Some(5)).is_ok());
+        let s3 = RetouchSettings { smooth: 70, ..s };
+        assert!(matches!(views.open_retouch(base.id, &s3, &[face], true, true, DisplaySpace::Srgb, Some(4)), Err(Error::Cancelled)));
+        assert!(views.open_retouch(base.id, &s3, &[face], true, false, DisplaySpace::Srgb, Some(5)).is_ok(), "the same ticket's other pass runs");
     }
 
     #[test]

@@ -68,3 +68,48 @@ exercised once, so it's an open item; P2 (history) changes the same code and wil
 | Undo bringing back a removed photo (switch) | 24.0 max (n 4 in total) | ≤ 50 | yes |
 
 The 127 ms frame seen once in P1 on the first drag didn't recur on the same path.
+
+## P3: live editing (release build)
+
+Looks now preview on the GPU. The viewer draws the photo as before, and a WebGL2 layer runs
+every screen pixel through the look's 65³ table, baked in Rust (`looks::bake_lut`, ~9 ms),
+then applies strength, the gamut fit and the display curve (`src/viewer/gpuLook.ts`). Moving
+the strength slider changes one uniform. Another look swaps the table, which is cached (eight
+tables) and starts baking when the pointer reaches the look's card. The CPU path stays: it's
+used for HDR, for the comparison, when WebGL2 is missing, and when the run-time check fails.
+
+Accuracy: `lut::tests::the_gpu_preview_matches_the_cpu_within_delta_e_1` runs the shader's
+math (tetrahedral interpolation of sRGB-encoded values) for every look, at 100% and 50%,
+on sRGB and Display P3, color and gray, against `grade_tile`. It fails above ΔE2000 p99 1.0.
+Worst case: 0.646 (Sumie, 100%, P3; max 1.46). A 33³ draft table reached 1.095, so there is
+no draft. In the app, `checkGpu` renders Rust's probe colors on the real GPU once and has Rust
+compare them; above 1.0 the preview goes back to the CPU. The overlay shows the result.
+
+| Measure | Result | Target | Meets |
+| --- | --- | --- | --- |
+| Pick a look, table cached (24 MP) | 10.8 median (n 5) | ≤ 16 | yes |
+| Pick a look, first table of the session | 80.1 (n 1; WebGL setup and the first table) | ≤ 16 | no, see below |
+| Drag Strength (24 MP), while dragging | 1.8 / 2.3 / 2.5 (n 20) | ≤ 16 | yes (P0: 85.8) |
+| Strength: release → settled | 2.3 | ≤ 300 | yes |
+| Frame gap while picking and dragging | max 6.2 dragging, 30.3 with picks | ≤ 50 | yes |
+| Adding 500 files (inspection) | max 36.4, 0 over 50 | ≤ 50 | yes (before: max 382, 223 over) |
+| Converting 500 files, first 148 measured | 6.1 / 6.2 / 24.2, 0 over 50 | ≤ 50 | yes (before: p95 91, max 182, 308 over) |
+| Starting the 500-file batch | max 30.2 | ≤ 50 | yes (before: 303) |
+
+The 500-file fixes: inspection results are applied once per frame instead of once per file,
+queue rows are memoized, and past 60 files the queue renders only the rows on screen. Motion's
+Reorder keeps unrendered values in place, so drag and Alt+Arrow reordering still work.
+
+Also in P3:
+- Neighbors are prefetched: 250 ms after a photo shows, the next and previous photos are
+  decoded in the background. Rust shares a decode that's already running (`Views::open`).
+- Stale retouch previews are cancelled: each preview carries a ticket, and Rust gives up on an
+  older one before it starts or between faces.
+
+Not measured yet (the window was covered partway through the session, which throttles frames):
+- the 500-file batch after file 148 (all 500 converted);
+- the run-time GPU check on this machine;
+- the first look pick with the WebGL program built up front and the hover prefetch;
+- adjustment sliders, which bake a table per step;
+- switching to a prefetched photo;
+- retouch with cancellation.

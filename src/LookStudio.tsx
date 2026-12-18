@@ -8,6 +8,7 @@ import { ipc, type BandRecipe, type LookId, type LookSettings, type Recipe } fro
 import { perf } from "./perf";
 import { CUSTOM_LOOK, EMPTY_BAND, HUE_TRACK, LOOKS, SEASONS, hueColor, hueName, lookById, type Look, type SeasonId } from "./looks";
 import { editsInView, useWorkspaceStore } from "./store";
+import { gpuCheckNow, gpuUsable, loadLut } from "./viewer/lutCache";
 
 // ---- Data.
 
@@ -108,6 +109,13 @@ export function LookPanel() {
     }
   };
 
+  // Pointing at a look starts baking its table for the GPU preview, so it's ready by the click.
+  const color = !(selected?.inspection?.info.grayscale ?? false);
+  const prefetch = (id: LookId) => {
+    if (hdr || !gpuUsable(gpuCheckNow())) return;
+    void loadLut({ id, strength: 100, recipe: null }, color).catch(() => {});
+  };
+
   const thumbOf = (l: Look | null) => {
     if (!previews) return null;
     if (!l || l.id === "custom") return previews[0];
@@ -161,7 +169,7 @@ export function LookPanel() {
       </div>
 
       {mode === "browse" ? (
-        <Browse look={look} thumbOf={thumbOf} onChoose={choose} />
+        <Browse look={look} thumbOf={thumbOf} onChoose={choose} onPrefetch={prefetch} />
       ) : recipes ? (
         <Adjust look={look} recipes={recipes} />
       ) : (
@@ -212,10 +220,12 @@ function Browse({
   look,
   thumbOf,
   onChoose,
+  onPrefetch,
 }: {
   look: LookSettings | null;
   thumbOf: (l: Look | null) => string | null;
   onChoose: (id: LookId | null) => void;
+  onPrefetch: (id: LookId) => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const seasons = filter === "all" ? SEASONS : SEASONS.filter((s) => s.id === filter);
@@ -232,6 +242,8 @@ function Browse({
         aria-label={l ? `${l.name}, ${l.meaning}` : "No look, original colors"}
         title={l?.description}
         onClick={() => onChoose(l?.id ?? null)}
+        onPointerEnter={l ? () => onPrefetch(l.id) : undefined}
+        onFocus={l ? () => onPrefetch(l.id) : undefined}
       >
         <span className="look-thumb" style={url ? undefined : swatchStyle(l ?? CUSTOM_LOOK)}>
           {url && <img src={url} alt="" draggable={false} />}

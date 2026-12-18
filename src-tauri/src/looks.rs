@@ -863,7 +863,7 @@ impl Grade {
     }
 
     /// Linear-light white balance and exposure, as channel gains that keep luminance.
-    fn gains(&self) -> [f32; 3] {
+    pub(crate) fn gains(&self) -> [f32; 3] {
         let g = [
             (0.5 * self.temperature).exp2(),
             (-0.3 * self.tint).exp2(),
@@ -892,7 +892,7 @@ impl Grade {
     }
 
     /// Grade one linear-light RGB pixel. `color` is false for gray images: only tone applies.
-    fn apply(&self, rgb: [f32; 3], gains: [f32; 3], color: bool) -> [f32; 3] {
+    pub(crate) fn apply(&self, rgb: [f32; 3], gains: [f32; 3], color: bool) -> [f32; 3] {
         let rgb = if color { [rgb[0] * gains[0], rgb[1] * gains[1], rgb[2] * gains[2]] } else { rgb.map(|v| v * gains[1].max(0.0)) };
         let [l0, a, b] = to_oklab(rgb);
         let mut l = self.tone(l0);
@@ -957,7 +957,7 @@ pub(crate) fn fit_toward(rgb: [f32; 3], y: f32) -> [f32; 3] {
     if t >= 1.0 { rgb } else { rgb.map(|v| y + (v - y) * t.max(0.0)) }
 }
 
-fn srgb_decode(v: f32) -> f32 {
+pub(crate) fn srgb_decode(v: f32) -> f32 {
     let a = v.abs();
     let d = if a <= 0.040_45 { a / 12.92 } else { ((a + 0.055) / 1.055).powf(2.4) };
     d.copysign(v)
@@ -1149,33 +1149,88 @@ pub(crate) fn srgb_lut() -> &'static [f32; 256] {
 /// curve): the viewer's live preview of a look. Pointwise, so tiles can be graded one at a
 /// time as they're shown; `width` is the tile's width, for the dither pattern.
 pub fn grade_tile(rgba: &mut [u8], width: u32, look: &LookSettings, display_p3: bool, color: bool) {
-    let grade = look.grade();
-    let strength = f32::from(look.strength.min(100)) / 100.0;
-    if strength == 0.0 {
+    let tile = TilePixel::new(look, display_p3, color);
+    if tile.strength == 0.0 {
         return;
     }
-    let gains = grade.gains();
-    let lin = srgb_lut();
     let width = width.max(1) as usize;
     rgba.par_chunks_mut(4 * width).enumerate().for_each(|(y, row)| {
         for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let mut src = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
-            if display_p3 {
-                src = mul(&P3_TO_709, src);
-            }
-            let graded = grade.apply(src, gains, color);
-            let out: [f32; 3] = std::array::from_fn(|i| {
-                let v = src[i] + (graded[i] - src[i]) * strength;
-                if v.is_finite() { v } else { src[i] }
-            });
-            // Fit as the conversion does: toward the color's own gray, inside the display's gamut.
-            let gray = luminance(out).clamp(0.0, 1.0);
-            let out = fit_toward(if display_p3 { mul(&BT709_TO_P3, out) } else { out }, gray).map(color::srgb_encode);
+            let out = tile.shade([p[0], p[1], p[2]]);
             for c in 0..3 {
                 p[c] = q8(out[c], x as u32, y as u32, c as u32);
             }
         }
     });
+}
+
+/// One display pixel through a look, as `grade_tile` does it before quantizing.
+pub struct TilePixel {
+    grade: Grade,
+    gains: [f32; 3],
+    pub(crate) strength: f32,
+    display_p3: bool,
+    color: bool,
+}
+
+impl TilePixel {
+    pub(crate) fn new(look: &LookSettings, display_p3: bool, color: bool) -> Self {
+        let grade = look.grade();
+        let gains = grade.gains();
+        Self { grade, gains, strength: f32::from(look.strength.min(100)) / 100.0, display_p3, color }
+    }
+
+    /// The display pixel in linear BT.709 light.
+    pub(crate) fn source(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let src = rgb.map(srgb_decode);
+        if self.display_p3 { mul(&P3_TO_709, src) } else { src }
+    }
+
+    /// The fully graded color, linear BT.709 (not yet mixed by strength or fitted); the source's
+    /// channel where the grade has no finite answer.
+    pub(crate) fn graded(&self, src: [f32; 3]) -> [f32; 3] {
+        let g = self.grade.apply(src, self.gains, self.color);
+        std::array::from_fn(|i| if g[i].is_finite() { g[i] } else { src[i] })
+    }
+
+    /// Mix by strength, fit into the display's gamut toward the color's own gray (as the
+    /// conversion does), and encode: display values in [0, 1].
+    pub(crate) fn finish(&self, src: [f32; 3], graded: [f32; 3]) -> [f32; 3] {
+        let out: [f32; 3] = std::array::from_fn(|i| {
+            let v = src[i] + (graded[i] - src[i]) * self.strength;
+            if v.is_finite() { v } else { src[i] }
+        });
+        let gray = luminance(out).clamp(0.0, 1.0);
+        fit_toward(if self.display_p3 { mul(&BT709_TO_P3, out) } else { out }, gray).map(color::srgb_encode)
+    }
+
+    pub(crate) fn shade(&self, p: [u8; 3]) -> [f32; 3] {
+        let lin = srgb_lut();
+        let mut src = [lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]];
+        if self.display_p3 {
+            src = mul(&P3_TO_709, src);
+        }
+        self.finish(src, self.graded(src))
+    }
+}
+
+/// A look as a 3D table for the GPU preview: `size`³ display colors (red fastest, then green,
+/// then blue; node i is i / (size − 1)) → the fully graded color, linear BT.709 with the sRGB
+/// curve (signed), as f32 RGB: interpolating in even steps keeps dark tones accurate. The GPU
+/// decodes what it interpolates, then mixes by strength, fits and encodes as `TilePixel::finish`.
+pub fn bake_lut(look: &LookSettings, display_p3: bool, color: bool, size: usize) -> Vec<f32> {
+    let tile = TilePixel::new(&LookSettings { strength: 100, ..*look }, display_p3, color);
+    let n = size.max(2);
+    let step = 1.0 / (n - 1) as f32;
+    let mut out = vec![0.0f32; n * n * n * 3];
+    out.par_chunks_mut(n * 3).enumerate().for_each(|(row, chunk)| {
+        let (g, b) = ((row % n) as f32 * step, (row / n) as f32 * step);
+        for (r, px) in chunk.chunks_exact_mut(3).enumerate() {
+            let src = tile.source([r as f32 * step, g, b]);
+            px.copy_from_slice(&tile.graded(src).map(color::srgb_encode));
+        }
+    });
+    out
 }
 
 /// Triangular dither in [−1, 1] LSB from a pixel position: breaks up banding in 8-bit output.

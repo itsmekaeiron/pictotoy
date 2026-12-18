@@ -67,7 +67,10 @@ const GIVE_UP_MS = 5000;
 /** Quiet time after the last change before a burst counts as settled. */
 const SETTLE_QUIET_MS = 1000;
 
-type Pending = { t: number; view: number | null };
+/** What the viewer shows: a view, or a view through a GPU grade. */
+export type Picture = number | string;
+
+type Pending = { t: number; view: Picture | null };
 
 export class PerfRecorder {
   /** The latest samples per metric, for the median and p95. */
@@ -78,10 +81,10 @@ export class PerfRecorder {
   private now: () => number;
 
   /** The view drawn last, complete or not. */
-  private shown: number | null = null;
+  private shown: Picture | null = null;
   private edit: Pending | null = null;
   private switching: Pending | null = null;
-  private burst: { lastEdit: number; view: number | null; done: number | null; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  private burst: { lastEdit: number; view: Picture | null; done: number | null; timer: ReturnType<typeof setTimeout> | null } | null = null;
 
   batchRunning = false;
 
@@ -144,7 +147,7 @@ export class PerfRecorder {
   }
 
   /** The viewer drew `view`: `complete` when every tile on screen was sharp, `any` when some pixels showed. */
-  viewDrawn(view: number, complete: boolean, any: boolean) {
+  viewDrawn(view: Picture, complete: boolean, any: boolean) {
     const t = this.now();
     this.shown = view;
     if (this.switching) {

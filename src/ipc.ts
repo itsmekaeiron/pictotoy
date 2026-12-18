@@ -356,14 +356,22 @@ export const ipc = {
   /** The faces in a file, largest first. */
   detectFaces: (path: string) => invoke<Subject[]>("detect_faces", { path }),
   /** A preview of retouching on an open view; `full` works at full resolution (slower). */
-  openRetouchView: (base: number, retouch: RetouchSettings, subjects: Subject[], color: boolean, full: boolean, space: DisplaySpace) =>
-    invoke<ViewInfo>("open_retouch_view", { base, retouch, subjects, color, full, space }),
+  /** `ticket`: a newer one cancels older previews still running. */
+  openRetouchView: (base: number, retouch: RetouchSettings, subjects: Subject[], color: boolean, full: boolean, space: DisplaySpace, ticket?: number) =>
+    invoke<ViewInfo>("open_retouch_view", { base, retouch, subjects, color, full, space, ticket: ticket ?? null }),
   /** Width and height (u32 LE each), then raw RGBA. */
   /** Every look's controls: LOOKS in order, then Custom. */
   lookRecipes: () => invoke<Recipe[]>("look_recipes"),
   /** A live preview of a look on an open view; its tiles are graded as they're requested. */
   openLookView: (base: number, look: LookSettings, color: boolean, space: DisplaySpace) =>
     invoke<ViewInfo>("open_look_view", { base, look, color, space }),
+  /** A look as a 3D table for the GPU preview: f32 RGB, 65³. */
+  lookLut: (look: LookSettings, color: boolean, space: DisplaySpace) => invoke<ArrayBuffer>("look_lut", { look, color, space }),
+  /** The test colors for the GPU check, RGBA. */
+  lutProbe: () => invoke<ArrayBuffer>("lut_probe"),
+  /** ΔE2000 between the GPU's rendering of the probe and the CPU's. */
+  checkGpuLook: (look: LookSettings, color: boolean, space: DisplaySpace, gpu: number[]) =>
+    invoke<{ p99: number; max: number }>("check_gpu_look", { look, color, space, gpu }),
   viewTile: (id: number, level: number, x: number, y: number) => invoke<ArrayBuffer>("view_tile", { id, level, x, y }),
   onBatchItem: (handler: (event: ItemEvent) => void): Promise<UnlistenFn> =>
     listen<ItemEvent>("batch://item", (event) => handler(event.payload)),

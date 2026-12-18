@@ -1,8 +1,19 @@
 import { useEffect, useState } from "react";
 import { LABELS, TARGETS, meets, perf, type Metric } from "./perf";
 import { useWorkspaceStore } from "./store";
+import { gpuAvailable } from "./viewer/gpuLook";
+import { GPU_DELTA_E_P99, useGpuCheck, type GpuCheck } from "./viewer/lutCache";
 
 const ROWS: Metric[] = ["edit", "settle", "switch", "lookGrid", "frame", "batchFrame"];
+
+/** The run-time check of the GPU look preview against the CPU. */
+function gpuText(c: GpuCheck) {
+  if (!gpuAvailable) return "no WebGL2: on the CPU";
+  if (c.state === "passed") return `${c.p99.toFixed(2)} (max ${c.max.toFixed(2)})`;
+  if (c.state === "failed") return `${c.p99.toFixed(2)}: on the CPU`;
+  if (c.state === "error") return "check failed: on the CPU";
+  return c.state === "checking" ? "checking…" : "after the first look";
+}
 
 const fmt = (ms: number) => (ms >= 100 ? ms.toFixed(0) : ms.toFixed(1));
 
@@ -13,6 +24,7 @@ const fmt = (ms: number) => (ms >= 100 ? ms.toFixed(0) : ms.toFixed(1));
 export function PerfOverlay() {
   const [open, setOpen] = useState(false);
   const [, refresh] = useState(0);
+  const check = useGpuCheck();
 
   // Redraw a few times a second rather than on every sample, so the overlay barely moves the
   // frame timings it shows.
@@ -70,6 +82,11 @@ export function PerfOverlay() {
               </tr>
             );
           })}
+          <tr className={check.state === "passed" ? "is-ok" : check.state === "failed" || check.state === "error" ? "is-over" : undefined}>
+            <th scope="row">Looks on GPU, ΔE2000 p99</th>
+            <td>≤{GPU_DELTA_E_P99}</td>
+            <td colSpan={2}>{gpuText(check)}</td>
+          </tr>
         </tbody>
       </table>
     </section>

@@ -103,3 +103,18 @@ describe("PerfRecorder", () => {
     expect(perf.summary("frame")).toBeNull();
   });
 });
+
+describe("PerfRecorder with GPU grades", () => {
+  it("counts a new grade of the same view as a new picture", () => {
+    vi.useFakeTimers();
+    let t = 0;
+    const perf = new PerfRecorder(() => t);
+    perf.viewDrawn("7|momiji|0.5", true, true);
+    t = 10;
+    perf.editStarted();
+    t = 14;
+    perf.viewDrawn("7|momiji|0.6", true, true); // only the strength uniform changed
+    expect(perf.summary("edit")?.last).toBe(4);
+    vi.useRealTimers();
+  });
+});

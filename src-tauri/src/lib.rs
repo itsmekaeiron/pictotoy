@@ -7,6 +7,7 @@ pub mod faces;
 pub mod frame;
 pub mod jobs;
 pub mod looks;
+pub mod lut;
 pub mod metadata;
 pub mod pipeline;
 pub mod preview;
@@ -46,6 +47,9 @@ pub fn run() {
             commands::look_previews,
             commands::open_look_view,
             commands::look_recipes,
+            commands::look_lut,
+            commands::lut_probe,
+            commands::check_gpu_look,
             commands::start_batch,
             commands::pause_batch,
             commands::resume_batch,
