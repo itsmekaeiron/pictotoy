@@ -60,7 +60,7 @@ import { useInspectorTab, type InspectorTab } from "./inspector";
 import { LookPanel, lookLabel } from "./LookStudio";
 import { FaceOverlay, RetouchPanel, retouchLabel } from "./Retouch";
 import { CropOverlay, FramePanel, commitCrop, cropLock, frameFaces, useCropSmallFix, viewFraming } from "./FramePanel";
-import { NO_FRAME, isIdentity, wantsFaces } from "./frame";
+import { NO_FRAME, fills, isIdentity, wantsFaces } from "./frame";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
 import { WOBBLE_FROM, springs, useSpring } from "./motion";
 import { PerfOverlay } from "./PerfOverlay";
@@ -1073,9 +1073,10 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
   const baseView = before.value;
   const viewK = baseView && item?.inspection ? baseView.width / item.inspection.info.width : 1;
   const faces = useMemo(() => frameFaces(item), [item]);
+  const focus = item?.focus ?? null;
   const framing = useMemo(
-    () => (baseView ? viewFraming(frameShown, baseView.width, baseView.height, viewK, faces, editingFrame && !animationKept) : null),
-    [baseView, frameShown, viewK, faces, editingFrame, animationKept],
+    () => (baseView ? viewFraming(frameShown, baseView.width, baseView.height, viewK, faces, editingFrame && !animationKept, focus) : null),
+    [baseView, frameShown, viewK, faces, editingFrame, animationKept, focus],
   );
   const shown = !comparing && edited ? edited : (before.value ?? null);
 
@@ -1257,7 +1258,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
             onExpired={() => setReload((r) => r + 1)}
             compareLabel={`Original on the left, ${resultLabel(after.value, item, formatName, settings)} on the right`}
             overlay={
-              editingFrame && hasView && framing && !animationKept
+              editingFrame && hasView && framing && !animationKept && !fills(frameShown)
                 ? (geo) => (
                     <CropOverlay
                       geo={geo}

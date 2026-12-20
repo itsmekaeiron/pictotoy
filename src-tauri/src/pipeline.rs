@@ -181,12 +181,21 @@ fn active_frame(s: &ConvertSettings, info: &SourceInfo, keeps_animation: bool) -
 const SMALL_CROP: u32 = 1200;
 
 /// Framing: what it does, and a crop too small for the size asked for.
-fn plan_frame(info: &SourceInfo, p: &frame::Placement, s: &ConvertSettings) -> Vec<Warning> {
+fn plan_frame(info: &SourceInfo, f: &FrameSettings, p: &frame::Placement, s: &ConvertSettings) -> Vec<Warning> {
     let mut w = Vec::new();
     let (ow, oh) = p.out;
     let mut what = Vec::new();
-    if p.out != p.turned {
-        what.push(format!("cropped to {ow} × {oh}"));
+    let inner = p.inner();
+    if inner != p.turned {
+        what.push(format!("cropped to {} × {}", inner.0, inner.1));
+    }
+    if p.out != inner {
+        let how = match f.fill {
+            Some(frame::Fill::Blur) => "a blur of the photo",
+            Some(frame::Fill::Mirror) => "its edges mirrored",
+            _ => "a colour",
+        };
+        what.push(format!("filled out to {ow} × {oh} with {how}"));
     }
     if p.angle != 0.0 {
         what.push(format!("straightened {:.1}°", p.angle.abs()));
@@ -199,7 +208,7 @@ fn plan_frame(info: &SourceInfo, p: &frame::Placement, s: &ConvertSettings) -> V
     w.push(warn("framed", Severity::Info, format!("{message}."), None));
     let long = ow.max(oh);
     let want = s.max_edge.unwrap_or(SMALL_CROP);
-    if s.upscale.is_none() && p.out != p.turned && long < want.min(info.width.max(info.height)) {
+    if s.upscale.is_none() && p.out != p.turned && !f.fills() && long < want.min(info.width.max(info.height)) {
         w.push(warn(
             "cropSmall",
             Severity::Warn,
@@ -216,7 +225,9 @@ pub fn framed(decoded: Decoded, s: &ConvertSettings, faces: &dyn Fn() -> Result<
     let keeps_animation = registry::spec(s.format).animation;
     let Some(f) = active_frame(s, &decoded.info, keeps_animation) else { return Ok(decoded) };
     let people = if f.wants_faces() { faces()? } else { Vec::new() };
-    let p = frame::resolve(&f, decoded.image.width(), decoded.image.height(), &people);
+    // No people: the part of the photo that stands out.
+    let focus = if f.wants_faces() && people.is_empty() { crate::saliency::focus(&decoded.image) } else { None };
+    let p = frame::resolve_focus(&f, decoded.image.width(), decoded.image.height(), &people, focus);
     if p.is_identity() {
         return Ok(decoded);
     }
@@ -320,7 +331,7 @@ pub fn plan(src: &Inspection, s: &ConvertSettings) -> Vec<Warning> {
         Some(f) => {
             let p = frame::resolve(&f, src.info.width, src.info.height, &[]);
             framed = SourceInfo { width: p.out.0, height: p.out.1, ..src.info.clone() };
-            w.extend(plan_frame(&src.info, &p, s));
+            w.extend(plan_frame(&src.info, &f, &p, s));
             &framed
         }
         None => {

@@ -6,6 +6,12 @@
 
 export type Anchor = "center" | "faces";
 
+/**
+ * What goes around the photo when its shape doesn't fit: the whole photo is kept and the rest of
+ * the shape filled. Never invented content.
+ */
+export type Fill = { mode: "blur" } | { mode: "mirror" } | { mode: "color"; color: [number, number, number] };
+
 /** A crop on the straightened canvas, in fractions of the turned image's width and height. */
 export type CropRect = { x: number; y: number; w: number; h: number };
 
@@ -21,6 +27,8 @@ export type FrameSettings = {
   /** A crop the user placed; null lets the largest crop that fits be placed automatically. */
   crop: CropRect | null;
   anchor: Anchor;
+  /** Keep the whole photo and fill around it to `aspect`, instead of cropping. */
+  fill?: Fill | null;
   /** The crop's shape isn't held while dragging (the app's own; Rust ignores it). */
   free?: boolean;
 };
@@ -39,8 +47,10 @@ export type Placement = {
   angle: number;
   /** The crop on the canvas, in pixels; whole pixels when the angle is 0. */
   rect: Rect;
-  /** The saved size. */
+  /** The saved size: the crop, or with a fill the shape around it. */
   out: [number, number];
+  /** Where the photo sits in `out` when it's filled around ([0, 0] otherwise). */
+  pad: [number, number];
   /** Faces not wholly inside the crop. */
   cutFaces: number;
 };
@@ -59,9 +69,26 @@ export function turnedSize(f: FrameSettings, w: number, h: number): [number, num
   return f.quarter % 2 === 1 ? [h, w] : [w, h];
 }
 
-/** Whether the automatic crop looks at faces. */
+/** Whether the photo is kept whole and filled around (a shape, no crop placed by hand). */
+export function fills(f: FrameSettings | null | undefined): f is FrameSettings & { fill: Fill; aspect: [number, number] } {
+  return !!f && !!f.fill && !f.crop && !!f.aspect && f.aspect[0] > 0 && f.aspect[1] > 0;
+}
+
+/** Whether the automatic crop looks at the subject: faces, or else what stands out. */
 export function wantsFaces(f: FrameSettings | null | undefined) {
-  return !!f && !f.crop && f.anchor === "faces" && !isIdentity(f);
+  return !!f && !f.crop && f.anchor === "faces" && !isIdentity(f) && !fills(f);
+}
+
+/** The size of `aspect` that holds `inner` whole, and where `inner` sits in it (centred). */
+export function padded([iw, ih]: [number, number], aspect: [number, number]): { out: [number, number]; at: [number, number] } {
+  const a = Math.max(1, aspect[0]) / Math.max(1, aspect[1]);
+  const [w, h] = iw / ih < a ? [Math.max(Math.round(ih * a), iw), ih] : [iw, Math.max(Math.round(iw / a), ih)];
+  return { out: [w, h], at: [Math.floor((w - iw) / 2), Math.floor((h - ih) / 2)] };
+}
+
+/** The photo's own size inside `out`. */
+export function innerSize(p: Placement): [number, number] {
+  return p.angle === 0 ? [Math.trunc(p.rect[2]), Math.trunc(p.rect[3])] : [Math.max(1, Math.round(p.rect[2])), Math.max(1, Math.round(p.rect[3]))];
 }
 
 /** The straightened canvas: rotation about the centre and the test that a crop fits. */
@@ -180,8 +207,11 @@ function faceBox(f: FrameSettings, canvas: FrameCanvas, w: number, h: number, s:
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
 }
 
-/** Where `f`'s crop sits on a `w × h` source with `faces` (source pixels). Same as Rust. */
-export function resolve(f: FrameSettings, w: number, h: number, faces: Box[] = []): Placement {
+/**
+ * Where `f`'s crop sits on a `w × h` source with `faces` (source pixels), or with no faces
+ * `focus`, the centre of what stands out. Same as Rust.
+ */
+export function resolve(f: FrameSettings, w: number, h: number, faces: Box[] = [], focus: [number, number] | null = null): Placement {
   w = Math.max(1, w);
   h = Math.max(1, h);
   const [tw, th] = turnedSize(f, w, h);
@@ -197,7 +227,8 @@ export function resolve(f: FrameSettings, w: number, h: number, faces: Box[] = [
     const k = Math.min(mw / cw, 1);
     rect = canvas.place(cw * k, ch * k, c.x * tw + cw / 2, c.y * th + ch / 2);
   } else {
-    const aspect = f.aspect && f.aspect[0] > 0 && f.aspect[1] > 0 ? f.aspect[0] / f.aspect[1] : tw / th;
+    // Filled around: the whole (straightened) photo, its own shape.
+    const aspect = f.aspect && f.aspect[0] > 0 && f.aspect[1] > 0 && !fills(f) ? f.aspect[0] / f.aspect[1] : tw / th;
     const [cw, ch] = canvas.largest(aspect);
     let cx = tw / 2;
     let cy = th / 2;
@@ -208,6 +239,8 @@ export function resolve(f: FrameSettings, w: number, h: number, faces: Box[] = [
       const y1 = Math.max(...boxes.map((b) => b[1] + b[3]));
       cx = (x0 + x1) / 2;
       cy = (y0 + y1) / 2;
+    } else if (f.anchor === "faces" && focus) {
+      [cx, cy] = canvas.rotate(...turnPoint(f, w, h, focus[0], focus[1]));
     }
     rect = canvas.place(cw, ch, cx, cy);
   }
@@ -227,11 +260,21 @@ export function resolve(f: FrameSettings, w: number, h: number, faces: Box[] = [
   const cutFaces = boxes.filter(
     (b) => b[0] < rect[0] - tol || b[1] < rect[1] - tol || b[0] + b[2] > rect[0] + rect[2] + tol || b[1] + b[3] > rect[1] + rect[3] + tol,
   ).length;
-  return { turned: [tw, th], angle, rect, out, cutFaces };
+  let pad: [number, number] = [0, 0];
+  if (fills(f)) ({ out, at: pad } = padded(out, f.aspect));
+  return { turned: [tw, th], angle, rect, out, pad, cutFaces };
 }
 
 export function placementIsIdentity(p: Placement) {
-  return p.angle === 0 && p.rect[0] === 0 && p.rect[1] === 0 && p.rect[2] === p.turned[0] && p.rect[3] === p.turned[1];
+  return (
+    p.angle === 0 &&
+    p.rect[0] === 0 &&
+    p.rect[1] === 0 &&
+    p.rect[2] === p.turned[0] &&
+    p.rect[3] === p.turned[1] &&
+    p.out[0] === p.turned[0] &&
+    p.out[1] === p.turned[1]
+  );
 }
 
 // ---- turning and flipping what's on screen -------------------------------------------------------
@@ -338,11 +381,14 @@ export const ASPECTS: { label: string; aspect: [number, number] | null; free?: b
   { label: "16:9", aspect: [16, 9] },
 ];
 
+const FILL_WORDS: Record<Fill["mode"], string> = { blur: "filled with a blur", mirror: "edges mirrored", color: "filled with a colour" };
+
 /** Plain words for a frame, e.g. "a 4:5 crop, turned right". */
 export function frameLabel(f: FrameSettings | null | undefined) {
   if (isIdentity(f) || !f) return "the original framing";
   const parts: string[] = [];
-  if (f.aspect) parts.push(`a ${f.aspect[0]}:${f.aspect[1]} crop`);
+  if (fills(f)) parts.push(`${f.aspect[0]}:${f.aspect[1]}, ${FILL_WORDS[f.fill.mode]}`);
+  else if (f.aspect) parts.push(`a ${f.aspect[0]}:${f.aspect[1]} crop`);
   else if (f.crop) parts.push("a free crop");
   const q = f.quarter % 4;
   if (q === 1) parts.push("turned right");

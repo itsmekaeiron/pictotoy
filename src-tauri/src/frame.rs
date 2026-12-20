@@ -34,6 +34,17 @@ pub enum Anchor {
     Faces,
 }
 
+/// What goes around the photo when its shape doesn't fit: instead of cropping, the whole photo
+/// is kept and the rest of the shape is filled. Never invented content: a blur of the photo
+/// itself, its edges mirrored, or one colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum Fill {
+    Blur,
+    Mirror,
+    Color { color: [u8; 3] },
+}
+
 /// A crop on the straightened canvas, in fractions of the turned image's width and height.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CropRect {
@@ -59,6 +70,8 @@ pub struct FrameSettings {
     /// A crop the user placed. `None` lets [`resolve`] place the largest crop that fits.
     pub crop: Option<CropRect>,
     pub anchor: Anchor,
+    /// Keep the whole photo and fill around it, instead of cropping to `aspect`.
+    pub fill: Option<Fill>,
 }
 
 impl FrameSettings {
@@ -88,9 +101,15 @@ impl FrameSettings {
         }
     }
 
-    /// Whether the automatic crop looks at faces (so they must be found first).
+    /// Whether the photo is kept whole and filled around (a shape, no crop placed by hand).
+    pub fn fills(&self) -> bool {
+        self.fill.is_some() && self.crop.is_none() && matches!(self.aspect, Some([a, b]) if a > 0 && b > 0)
+    }
+
+    /// Whether the automatic crop looks at the subject: faces, or else the part that stands out
+    /// (so they must be found first).
     pub fn wants_faces(&self) -> bool {
-        self.crop.is_none() && self.anchor == Anchor::Faces && !self.is_identity()
+        self.crop.is_none() && self.anchor == Anchor::Faces && !self.is_identity() && !self.fills()
     }
 }
 
@@ -105,16 +124,39 @@ pub struct Placement {
     /// The crop on the straightened canvas, in pixels: x, y, width, height. Whole pixels when
     /// the angle is 0.
     pub rect: [f64; 4],
-    /// The saved size.
+    /// The saved size: the crop, or with a fill the shape around it.
     pub out: (u32, u32),
+    /// Where the photo sits in `out` when it's filled around (0, 0 otherwise).
+    pub pad: (u32, u32),
     /// Faces not wholly inside the crop.
     pub cut_faces: u32,
 }
 
 impl Placement {
     pub fn is_identity(&self) -> bool {
-        self.angle == 0.0 && self.rect == [0.0, 0.0, f64::from(self.turned.0), f64::from(self.turned.1)]
+        self.angle == 0.0 && self.rect == [0.0, 0.0, f64::from(self.turned.0), f64::from(self.turned.1)] && self.out == self.turned
     }
+
+    /// The photo's own size inside `out`.
+    pub fn inner(&self) -> (u32, u32) {
+        if self.angle == 0.0 {
+            (self.rect[2] as u32, self.rect[3] as u32)
+        } else {
+            ((self.rect[2].round() as u32).max(1), (self.rect[3].round() as u32).max(1))
+        }
+    }
+}
+
+/// The size of `aspect` that holds `inner` whole, and where `inner` sits in it (centred).
+pub fn padded(inner: (u32, u32), aspect: [u32; 2]) -> ((u32, u32), (u32, u32)) {
+    let (iw, ih) = inner;
+    let a = f64::from(aspect[0].max(1)) / f64::from(aspect[1].max(1));
+    let (w, h) = if f64::from(iw) / f64::from(ih) < a {
+        (((f64::from(ih) * a).round() as u32).max(iw), ih)
+    } else {
+        (iw, ((f64::from(iw) / a).round() as u32).max(ih))
+    };
+    ((w, h), ((w - iw) / 2, (h - ih) / 2))
 }
 
 const EPS: f64 = 1e-6;
@@ -235,6 +277,11 @@ fn face_box(f: &FrameSettings, canvas: &Canvas, w: u32, h: u32, s: &Subject) -> 
 
 /// Where `f`'s crop sits on a `w × h` source whose faces are `faces` (source pixels).
 pub fn resolve(f: &FrameSettings, w: u32, h: u32, faces: &[Subject]) -> Placement {
+    resolve_focus(f, w, h, faces, None)
+}
+
+/// [`resolve`], with the subject's centre (source pixels) to follow when there are no faces.
+pub fn resolve_focus(f: &FrameSettings, w: u32, h: u32, faces: &[Subject], focus: Option<(f64, f64)>) -> Placement {
     let (tw, th) = f.turned_size(w.max(1), h.max(1));
     let angle = f.angle();
     let canvas = Canvas::new(tw, th, angle);
@@ -251,7 +298,8 @@ pub fn resolve(f: &FrameSettings, w: u32, h: u32, faces: &[Subject]) -> Placemen
         }
         _ => {
             let aspect = match f.aspect {
-                Some([aw, ah]) if aw > 0 && ah > 0 => f64::from(aw) / f64::from(ah),
+                // Filled around: the whole (straightened) photo, its own shape.
+                Some([aw, ah]) if aw > 0 && ah > 0 && !f.fills() => f64::from(aw) / f64::from(ah),
                 _ => canvas.tw / canvas.th,
             };
             let (cw, ch) = canvas.largest(aspect);
@@ -262,6 +310,9 @@ pub fn resolve(f: &FrameSettings, w: u32, h: u32, faces: &[Subject]) -> Placemen
                 let x1 = boxes.iter().map(|b| b[0] + b[2]).fold(f64::NEG_INFINITY, f64::max);
                 let y1 = boxes.iter().map(|b| b[1] + b[3]).fold(f64::NEG_INFINITY, f64::max);
                 (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            } else if let (Anchor::Faces, Some((fx, fy))) = (f.anchor, focus) {
+                let (tx, ty) = turn_point(f, w, h, fx, fy);
+                (cx, cy) = canvas.rotate(tx, ty);
             }
             canvas.place(cw, ch, cx, cy)
         }
@@ -290,7 +341,11 @@ pub fn resolve(f: &FrameSettings, w: u32, h: u32, faces: &[Subject]) -> Placemen
         })
         .count() as u32;
 
-    Placement { turned: (tw, th), angle, rect, out, cut_faces }
+    let (out, pad) = match f.aspect {
+        Some(aspect) if f.fills() => padded(out, aspect),
+        _ => (out, (0, 0)),
+    };
+    Placement { turned: (tw, th), angle, rect, out, pad, cut_faces }
 }
 
 /// `img` turned and flipped (exact).
@@ -313,14 +368,99 @@ fn turned<'a>(img: &'a DynamicImage, f: &FrameSettings) -> Cow<'a, DynamicImage>
 /// `img` framed as `p` places it.
 pub fn apply(img: &DynamicImage, f: &FrameSettings, p: &Placement) -> DynamicImage {
     let t = turned(img, f);
-    if p.angle == 0.0 {
+    let inner = if p.angle == 0.0 {
         let [x, y, w, h] = p.rect.map(|v| v as u32);
-        if (x, y, w, h) == (0, 0, t.width(), t.height()) {
-            return t.into_owned();
-        }
-        return t.crop_imm(x, y, w, h);
+        if (x, y, w, h) == (0, 0, t.width(), t.height()) { t.into_owned() } else { t.crop_imm(x, y, w, h) }
+    } else {
+        straighten(&t, p)
+    };
+    match f.fill {
+        Some(fill) if f.fills() && p.out != (inner.width(), inner.height()) => fill_around(&inner, fill, p.out, p.pad),
+        _ => inner,
     }
-    straighten(&t, p)
+}
+
+/// `inner` on a `size` canvas at `at`, the rest filled. The photo's own pixels are copied
+/// exactly; the fill is made in float and stored at the photo's depth.
+fn fill_around(inner: &DynamicImage, fill: Fill, size: (u32, u32), at: (u32, u32)) -> DynamicImage {
+    let (w, h) = size;
+    // A coloured fill around a grey photo: the photo becomes colour (same values) so the fill
+    // keeps its colour.
+    let promoted;
+    let inner = match fill {
+        Fill::Color { color } if !(color[0] == color[1] && color[1] == color[2]) && !inner.color().has_color() => {
+            promoted = match inner {
+                DynamicImage::ImageLuma8(_) => DynamicImage::ImageRgb8(inner.to_rgb8()),
+                DynamicImage::ImageLumaA8(_) => DynamicImage::ImageRgba8(inner.to_rgba8()),
+                DynamicImage::ImageLuma16(_) => DynamicImage::ImageRgb16(inner.to_rgb16()),
+                _ => DynamicImage::ImageRgba16(inner.to_rgba16()),
+            };
+            &promoted
+        }
+        _ => inner,
+    };
+    let (iw, ih) = (inner.width(), inner.height());
+    let src = inner.to_rgba32f();
+    let background: Rgba32FImage = match fill {
+        Fill::Color { color } => {
+            let px = image::Rgba([f32::from(color[0]) / 255.0, f32::from(color[1]) / 255.0, f32::from(color[2]) / 255.0, 1.0]);
+            Rgba32FImage::from_pixel(w, h, px)
+        }
+        Fill::Mirror => {
+            // Reflected about each edge (period 2n, so any amount of padding works).
+            let reflect = |v: i64, n: i64| {
+                let m = v.rem_euclid(2 * n);
+                if m < n { m } else { 2 * n - 1 - m }
+            };
+            Rgba32FImage::from_fn(w, h, |x, y| {
+                let u = reflect(i64::from(x) - i64::from(at.0), i64::from(iw));
+                let v = reflect(i64::from(y) - i64::from(at.1), i64::from(ih));
+                *src.get_pixel(u as u32, v as u32)
+            })
+        }
+        Fill::Blur => {
+            // The photo scaled to cover the canvas, very soft and a little darker, so the photo
+            // itself stands out in front of it.
+            let k = (f64::from(w) / f64::from(iw)).max(f64::from(h) / f64::from(ih));
+            let (cw, ch) = (((f64::from(iw) * k).ceil() as u32).max(w), ((f64::from(ih) * k).ceil() as u32).max(h));
+            let tiny = image::imageops::resize(&src, (cw / 40).max(2), (ch / 40).max(2), image::imageops::FilterType::Triangle);
+            let tiny = image::imageops::blur(&tiny, 1.5);
+            let cover = image::imageops::resize(&tiny, cw, ch, image::imageops::FilterType::CatmullRom);
+            let (ox, oy) = ((cw - w) / 2, (ch - h) / 2);
+            Rgba32FImage::from_fn(w, h, |x, y| {
+                let p = cover.get_pixel(x + ox, y + oy).0;
+                image::Rgba([p[0].clamp(0.0, 1.0) * 0.85, p[1].clamp(0.0, 1.0) * 0.85, p[2].clamp(0.0, 1.0) * 0.85, 1.0])
+            })
+        }
+    };
+    let mut out = restore_depth(inner, background);
+    paste(&mut out, inner, at);
+    out
+}
+
+/// `inner` copied onto `onto` (the same pixel layout) at `at`, pixel for pixel.
+fn paste(onto: &mut DynamicImage, inner: &DynamicImage, at: (u32, u32)) {
+    use image::imageops::replace;
+    let (x, y) = (i64::from(at.0), i64::from(at.1));
+    match (onto, inner) {
+        (DynamicImage::ImageLuma8(a), DynamicImage::ImageLuma8(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageLumaA8(a), DynamicImage::ImageLumaA8(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageRgb8(a), DynamicImage::ImageRgb8(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageRgba8(a), DynamicImage::ImageRgba8(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageLuma16(a), DynamicImage::ImageLuma16(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageLumaA16(a), DynamicImage::ImageLumaA16(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageRgb16(a), DynamicImage::ImageRgb16(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageRgba16(a), DynamicImage::ImageRgba16(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageRgb32F(a), DynamicImage::ImageRgb32F(b)) => replace(a, b, x, y),
+        (DynamicImage::ImageRgba32F(a), DynamicImage::ImageRgba32F(b)) => replace(a, b, x, y),
+        (onto, inner) => {
+            // restore_depth gives one of the layouts above, so this isn't reached; just in case,
+            // through float.
+            let mut big = onto.to_rgba32f();
+            replace(&mut big, &inner.to_rgba32f(), x, y);
+            *onto = restore_depth(inner, big);
+        }
+    }
 }
 
 /// Keys cubic convolution weights (a = −0.5) for a sample `t` past the left tap pair.
@@ -559,6 +699,119 @@ mod tests {
         let p = resolve(&f, 400, 300, &[]);
         assert!(Canvas::new(400, 300, 10.0).holds(p.rect));
         assert!((p.rect[2] / p.rect[3] - 4.0 / 3.0).abs() < 1e-9);
+    }
+
+    fn filled(fill: Fill, aspect: [u32; 2]) -> FrameSettings {
+        FrameSettings { aspect: Some(aspect), fill: Some(fill), ..Default::default() }
+    }
+
+    #[test]
+    fn a_fill_keeps_the_whole_photo_and_pads_to_the_shape() {
+        let img = numbered(400, 300);
+        // 1:1 on a 4:3 photo: 400 × 400, the photo in the middle, untouched.
+        let f = filled(Fill::Color { color: [10, 20, 30] }, [1, 1]);
+        assert!(f.fills() && !f.wants_faces());
+        let (p, out) = frame(&f, &img, &[]);
+        assert_eq!(p.rect, [0.0, 0.0, 400.0, 300.0]);
+        assert_eq!((p.out, p.pad), ((400, 400), (0, 50)));
+        assert_eq!(p.inner(), (400, 300));
+        assert_eq!((out.width(), out.height()), (400, 400));
+        assert_eq!(out.crop_imm(0, 50, 400, 300), img);
+        assert_eq!(out.get_pixel(0, 0), Rgba([10, 20, 30, 255]));
+        assert_eq!(out.get_pixel(399, 399), Rgba([10, 20, 30, 255]));
+        // Odd padding: the extra pixel goes after.
+        let p = resolve(&filled(Fill::Mirror, [16, 9]), 101, 101, &[]);
+        assert_eq!((p.out, p.pad), ((180, 101), (39, 0)));
+        // Already the shape: nothing added.
+        let p = resolve(&filled(Fill::Blur, [4, 3]), 400, 300, &[]);
+        assert_eq!((p.out, p.pad), ((400, 300), (0, 0)));
+        assert_eq!(frame(&filled(Fill::Blur, [4, 3]), &img, &[]).1, img);
+        // A crop placed by hand wins over the fill; a bad shape fills nothing.
+        let placed = FrameSettings { crop: Some(CropRect { x: 0.0, y: 0.0, w: 0.5, h: 0.5 }), ..f };
+        assert!(!placed.fills());
+        assert!(!filled(Fill::Mirror, [0, 3]).fills());
+        // Turned first, then filled: a quarter turn makes it 300 × 400, padded to 400 × 400.
+        let turned = FrameSettings { quarter: 1, ..f };
+        let p = resolve(&turned, 400, 300, &[]);
+        assert_eq!((p.out, p.pad), ((400, 400), (50, 0)));
+    }
+
+    #[test]
+    fn mirror_reflects_the_edges() {
+        let img = numbered(4, 2);
+        let (p, out) = frame(&filled(Fill::Mirror, [4, 4]), &img, &[]);
+        assert_eq!((p.out, p.pad), ((4, 4), (0, 1)));
+        // The row above the photo is its first row; the row below is its last.
+        for x in 0..4 {
+            assert_eq!(out.get_pixel(x, 0), img.get_pixel(x, 0));
+            assert_eq!(out.get_pixel(x, 3), img.get_pixel(x, 1));
+        }
+        // Much more padding than photo still works (and stays exact for 16-bit).
+        let wide = frame(&filled(Fill::Mirror, [5, 1]), &numbered(3, 3), &[]).1;
+        assert_eq!((wide.width(), wide.height()), (15, 3));
+        let small = numbered(3, 3);
+        // The photo sits at x 6–8: 5 mirrors 6 (its first column), 3 mirrors 8, 2 starts over.
+        assert_eq!(wide.get_pixel(5, 0), small.get_pixel(0, 0));
+        assert_eq!(wide.get_pixel(3, 0), small.get_pixel(2, 0));
+        assert_eq!(wide.get_pixel(2, 0), small.get_pixel(2, 0));
+        assert_eq!(wide.get_pixel(0, 0), small.get_pixel(0, 0));
+        assert_eq!(wide.crop_imm(6, 0, 3, 3), small);
+    }
+
+    #[test]
+    fn blur_is_soft_darker_and_keeps_depth_and_alpha() {
+        for img in [
+            DynamicImage::ImageRgb8(ImageBuffer::from_fn(60, 40, |x, _| Rgb([if x < 30 { 250 } else { 10 }, 120, 60]))),
+            DynamicImage::ImageLuma16(ImageBuffer::from_fn(60, 40, |x, _| Luma([if x < 30 { 60000 } else { 2000 }]))),
+            DynamicImage::ImageLumaA8(ImageBuffer::from_fn(60, 40, |x, _| LumaA([x as u8 * 4, 200]))),
+            DynamicImage::ImageRgba32F(ImageBuffer::from_fn(60, 40, |x, _| Rgba([x as f32 / 60.0, 0.5, 0.2, 1.0]))),
+        ] {
+            let (p, out) = frame(&filled(Fill::Blur, [1, 1]), &img, &[]);
+            assert_eq!(p.out, (60, 60));
+            assert_eq!(std::mem::discriminant(&out), std::mem::discriminant(&img));
+            assert_eq!(out.crop_imm(0, 10, 60, 40), img);
+            // Soft: neighbouring fill pixels differ only a little.
+            let row = out.to_rgba32f();
+            for x in 1..60 {
+                let (a, b) = (row.get_pixel(x - 1, 2).0, row.get_pixel(x, 2).0);
+                assert!((a[0] - b[0]).abs() < 0.12, "{img:?} step at {x}");
+                assert_eq!(b[3], 1.0);
+            }
+            // Darker than the photo's brightest.
+            let peak = img.to_rgba32f().pixels().map(|p| p.0[0]).fold(0.0, f32::max);
+            assert!(row.pixels().take(60 * 10).all(|p| p.0[0] <= peak * 0.86 + 1e-3));
+        }
+    }
+
+    #[test]
+    fn a_colour_fill_around_a_grey_photo_stays_coloured() {
+        let img = DynamicImage::ImageLuma8(ImageBuffer::from_fn(4, 2, |x, y| Luma([(x * 10 + y) as u8])));
+        let out = frame(&filled(Fill::Color { color: [255, 0, 0] }, [1, 1]), &img, &[]).1;
+        assert!(matches!(out, DynamicImage::ImageRgb8(_)));
+        assert_eq!(out.get_pixel(0, 0), Rgba([255, 0, 0, 255]));
+        assert_eq!(out.get_pixel(3, 2), Rgba([31, 31, 31, 255])); // the photo's (3, 1)
+        // A grey fill keeps it grey.
+        let grey = frame(&filled(Fill::Color { color: [9, 9, 9] }, [1, 1]), &img, &[]).1;
+        assert!(matches!(grey, DynamicImage::ImageLuma8(_)));
+    }
+
+    #[test]
+    fn with_no_faces_the_crop_follows_the_subject() {
+        let f = FrameSettings { aspect: Some([1, 1]), anchor: Anchor::Faces, ..Default::default() };
+        // Something at the far right of a landscape photo: the square slides right.
+        let p = resolve_focus(&f, 400, 300, &[], Some((380.0, 150.0)));
+        assert_eq!(p.rect, [100.0, 0.0, 300.0, 300.0]);
+        // Nothing stands out: centred.
+        assert_eq!(resolve_focus(&f, 400, 300, &[], None).rect, [50.0, 0.0, 300.0, 300.0]);
+        // Faces win over the focus.
+        let p = resolve_focus(&f, 400, 300, &[face(20.0, 100.0, 40.0)], Some((380.0, 150.0)));
+        assert_eq!(p.rect, [0.0, 0.0, 300.0, 300.0]);
+        // Centre anchor ignores it.
+        let c = FrameSettings { anchor: Anchor::Center, ..f };
+        assert_eq!(resolve_focus(&c, 400, 300, &[], Some((380.0, 150.0))).rect, [50.0, 0.0, 300.0, 300.0]);
+        // Through a turn: the right of the photo is the bottom.
+        let t = FrameSettings { quarter: 1, ..f };
+        assert_eq!(resolve_focus(&t, 400, 300, &[], Some((380.0, 150.0))).rect, [0.0, 100.0, 300.0, 300.0]);
     }
 
     #[test]

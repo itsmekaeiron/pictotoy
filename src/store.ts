@@ -63,6 +63,8 @@ export type QueueItem = {
   people?: Person[];
   /** Faces are being looked for. */
   detecting?: boolean;
+  /** With no faces: the centre of what stands out (source pixels), for the crop to follow; null if nothing does. */
+  focus?: [number, number] | null;
   /** This photo's own look, retouch and/or frame, in place of the defaults (a key that's absent follows them). */
   own?: OwnEdits;
   /** Choices about this photo's people from the last session, put back once its faces are found again. */
@@ -891,7 +893,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
         const now = get().items.find((i) => i.id === id);
         const drawn = now?.people ?? [];
         const people = now?.peopleHint ? [...reapplyPeople(faces, now.peopleHint), ...drawn] : [...faces.map((subject) => ({ subject, on: true })), ...drawn];
-        patch({ detecting: false, people, peopleHint: undefined });
+        // No one in it: what the crop follows instead (as the conversion does).
+        const focus = faces.length === 0 ? await ipc.findFocus(item.path).catch(() => null) : null;
+        patch({ detecting: false, people, focus, peopleHint: undefined });
       } catch {
         const now = get().items.find((i) => i.id === id);
         const drawn = now?.peopleHint ? reapplyPeople([], now.peopleHint) : [];

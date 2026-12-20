@@ -2778,6 +2778,25 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
+.fill-color {
+  width: var(--size-control-sm);
+  height: var(--size-control-sm);
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-panel);
+  cursor: pointer;
+}
+
+.fill-color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.fill-color::-webkit-color-swatch {
+  border: none;
+  border-radius: 9px;
+}
+
 .frame-actions {
   display: flex;
   align-items: center;

@@ -360,6 +360,8 @@ export const ipc = {
     invoke<ResultView>("open_result_view", { path, settings, subjects: subjects ?? null, space }),
   /** The faces in a file, largest first. */
   detectFaces: (path: string) => invoke<Subject[]>("detect_faces", { path }),
+  /** The centre of what stands out in a photo without faces (source pixels); null if nothing does. */
+  findFocus: (path: string) => invoke<[number, number] | null>("find_focus", { path }),
   /** A preview of retouching on an open view; `full` works at full resolution (slower). */
   /** `ticket`: a newer one cancels older previews still running. */
   openRetouchView: (base: number, retouch: RetouchSettings, subjects: Subject[], color: boolean, full: boolean, space: DisplaySpace, ticket?: number) =>

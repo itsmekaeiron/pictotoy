@@ -14,6 +14,7 @@ pub mod preview;
 pub mod registry;
 pub mod resize;
 pub mod retouch;
+pub mod saliency;
 pub mod session;
 pub mod update;
 pub mod upscale;
@@ -52,6 +53,7 @@ pub fn run() {
             commands::lut_probe,
             commands::check_gpu_look,
             commands::load_session,
+            commands::find_focus,
             commands::paths_exist,
             commands::save_session,
             commands::clear_session,

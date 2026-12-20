@@ -442,6 +442,77 @@ fn framing_keeps_profile_depth_alpha_and_metadata_and_records_the_new_size() {
     }
 }
 
+/// Filling around keeps the photo's own pixels, its depth, profile and metadata, and says what
+/// it did.
+#[test]
+fn a_fill_keeps_the_photo_exact_and_everything_a_lossless_save_keeps() {
+    use crate::frame::{Fill, FrameSettings};
+    for fill in [Fill::Blur, Fill::Mirror, Fill::Color { color: [200, 30, 40] }] {
+        let f = FrameSettings { aspect: Some([1, 1]), fill: Some(fill), ..Default::default() };
+        for (name, img) in sources() {
+            let src = decoded(img.clone());
+            let format = if src.info.float { FormatId::Tiff } else { FormatId::Png };
+            let s = ConvertSettings { frame: Some(f), ..settings(format, true) };
+            let framed = pipeline::framed(src.clone(), &s, &|| panic!("faces aren't needed to fill")).unwrap();
+            let p = crate::frame::resolve(&f, W, H, &[]);
+            assert_eq!((framed.image.width(), framed.image.height()), p.out, "{name} {fill:?}");
+            assert_eq!(framed.image.width(), framed.image.height());
+            let (iw, ih) = p.inner();
+            let photo = framed.image.crop_imm(p.pad.0, p.pad.1, iw, ih);
+            if !matches!(fill, Fill::Color { .. }) || src.image.color().has_color() {
+                assert_eq!(framed.image.color(), src.image.color(), "{name} {fill:?}: layout and depth kept");
+                assert_eq!(photo, src.image, "{name} {fill:?}: the photo untouched");
+            } else {
+                // Grey photo, coloured fill: made colour, same values and depth.
+                assert!(framed.image.color().has_color());
+                assert_eq!(framed.image.color().bits_per_pixel() / framed.image.color().channel_count() as u16, src.image.color().bits_per_pixel() / src.image.color().channel_count() as u16);
+                assert_eq!(photo.to_rgba16(), src.image.to_rgba16(), "{name} {fill:?}: the photo untouched");
+            }
+            let encoded = pipeline::encode(&framed, &s).unwrap();
+            let out = pipeline::decode_output(&encoded.bytes, format).unwrap();
+            assert_eq!(out.image, framed.image, "{name}: lossless after filling");
+            if framed.image.color().has_color() == src.image.color().has_color() {
+                assert_eq!(out.meta.icc, src.meta.icc, "{name}: ICC byte-identical");
+            } else {
+                // A grey profile on what is now a colour image: its RGB equivalent, as for any.
+                let gray = src.meta.icc.as_deref().unwrap();
+                assert_eq!(out.meta.icc, Some(crate::color::gray_icc_to_rgb(gray).unwrap()), "{name}: grey profile as RGB");
+            }
+        }
+    }
+    let inspect = |d: &Decoded| pipeline::Inspection { info: d.info.clone(), metadata: d.meta.summary(), file_size: 0, exif_unreadable: false };
+    let small = decoded(DynamicImage::ImageRgb8(image::RgbImage::new(400, 300)));
+    let f = FrameSettings { aspect: Some([4, 5]), fill: Some(Fill::Blur), ..Default::default() };
+    let w = pipeline::plan(&inspect(&small), &ConvertSettings { frame: Some(f), ..settings(FormatId::Png, true) });
+    let framed = w.iter().find(|w| w.kind == "framed").expect("framing announced");
+    assert_eq!(framed.message, "Filled out to 400 × 500 with a blur of the photo.");
+    assert!(!w.iter().any(|w| w.kind == "cropSmall"), "nothing is cut, so nothing is small");
+}
+
+/// With the faces anchor and no one in the photo, the crop goes to what stands out.
+#[test]
+fn with_no_faces_the_crop_goes_to_what_stands_out() {
+    use crate::frame::{Anchor, FrameSettings};
+    let mut img = image::RgbImage::from_pixel(400, 300, image::Rgb([90, 110, 100]));
+    for y in 120..180 {
+        for x in 330..390 {
+            img.put_pixel(x, y, image::Rgb([240, 40, 30]));
+        }
+    }
+    let src = decoded(DynamicImage::ImageRgb8(img));
+    let f = FrameSettings { aspect: Some([1, 1]), anchor: Anchor::Faces, ..Default::default() };
+    let s = ConvertSettings { frame: Some(f), ..settings(FormatId::Png, true) };
+    let asked = std::cell::Cell::new(false);
+    let framed = pipeline::framed(src.clone(), &s, &|| {
+        asked.set(true);
+        Ok(Vec::new())
+    })
+    .unwrap();
+    assert!(asked.get(), "faces are looked for first");
+    // The square slid right to the red patch, as far as the photo goes.
+    assert_eq!(framed.image, src.image.crop_imm(100, 0, 300, 300));
+}
+
 #[test]
 fn the_planner_sees_the_framed_size_and_leaves_animations_alone() {
     use crate::frame::{CropRect, FrameSettings};

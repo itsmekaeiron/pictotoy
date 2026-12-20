@@ -1,6 +1,6 @@
 import { animate, useMotionValue, useReducedMotion, type AnimationPlaybackControls, type MotionValue } from "motion/react";
 import { useEffect, useMemo, useRef, type MutableRefObject, type ReactNode } from "react";
-import { applyTo, invert, isAxisAligned, multiply, scaling, type Affine } from "../frame";
+import { applyTo, invert, isAxisAligned, multiply, scaling, translation, type Affine, type Fill, type Rect } from "../frame";
 import type { ViewInfo } from "../ipc";
 import { springs } from "../motion";
 import { perf } from "../perf";
@@ -17,9 +17,11 @@ export type ViewerControls = {
 
 /**
  * How the source is framed on screen: `m` maps the source view's pixels to content pixels, and
- * the content is `w × h`. With `clip`, nothing outside the content is drawn (a crop).
+ * the content is `w × h`. With `clip`, nothing outside the content is drawn (a crop). With
+ * `fill`, the photo is only `inner` (content pixels) and the rest of the content is filled as the
+ * saved file will be; `blur` is the blur's softness in content pixels.
  */
-export type ViewFrame = { m: Affine; w: number; h: number; clip: boolean };
+export type ViewFrame = { m: Affine; w: number; h: number; clip: boolean; inner?: Rect; fill?: Fill; blur?: number };
 
 type Props = {
   before: ViewInfo | null;
@@ -256,19 +258,32 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
     // The content's box on screen, when it's a crop.
     const clipBox = framing?.clip ? { x0: X, y0: Y, x1: X + framing.w * S, y1: Y + framing.h * S } : null;
 
-    const drawLevel = (v: ViewInfo, level: number, left: number, right: number, smooth: boolean, missing: TileRef[]) => {
+    // Filled around: the photo's own box on screen (the rest is the fill).
+    const inner = framing?.fill && framing.inner;
+    const innerBox = inner ? { x0: X + inner[0] * S, y0: Y + inner[1] * S, x1: X + (inner[0] + inner[2]) * S, y1: Y + (inner[1] + inner[3]) * S } : null;
+
+    const drawLevel = (
+      v: ViewInfo,
+      level: number,
+      left: number,
+      right: number,
+      smooth: boolean,
+      missing: TileRef[],
+      place = placeOf(v),
+      box = innerBox ?? clipBox,
+    ) => {
       const f = 2 ** level;
       const T = v.tile;
       const cols = Math.ceil(Math.ceil(v.width / f) / T);
       const rows = Math.ceil(Math.ceil(v.height / f) / T);
       // Level pixels → device pixels.
-      const m = multiply([ratio, 0, 0, ratio, 0, 0], multiply(placeOf(v), scaling(f)));
+      const m = multiply([ratio, 0, 0, ratio, 0, 0], multiply(place, scaling(f)));
       // The tiles under the visible part of the screen.
       const inv = invert(m);
-      const top = clipBox ? Math.max(0, clipBox.y0) : 0;
-      const bottom = clipBox ? Math.min(H, clipBox.y1) : H;
-      const l = clipBox ? Math.max(left, clipBox.x0) : left;
-      const r = clipBox ? Math.min(right, clipBox.x1) : right;
+      const top = box ? Math.max(0, box.y0) : 0;
+      const bottom = box ? Math.min(H, box.y1) : H;
+      const l = box ? Math.max(left, box.x0) : left;
+      const r = box ? Math.min(right, box.x1) : right;
       if (r <= l || bottom <= top) return;
       const corners = [
         applyTo(inv, l * ratio, top * ratio),
@@ -313,16 +328,17 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
       ctx.setTransform(1, 0, 0, 1, 0, 0);
     };
 
-    const clipTo = (left: number, right: number) => {
+    type Box = { x0: number; y0: number; x1: number; y1: number };
+    const clipTo = (left: number, right: number, box: Box | null = clipBox) => {
       let x0 = left;
       let x1 = right;
       let y0 = 0;
       let y1 = H;
-      if (clipBox) {
-        x0 = Math.max(x0, clipBox.x0);
-        x1 = Math.min(x1, clipBox.x1);
-        y0 = Math.max(y0, clipBox.y0);
-        y1 = Math.min(y1, clipBox.y1);
+      if (box) {
+        x0 = Math.max(x0, box.x0);
+        x1 = Math.min(x1, box.x1);
+        y0 = Math.max(y0, box.y0);
+        y1 = Math.min(y1, box.y1);
       }
       ctx.beginPath();
       const rx = Math.round(x0 * ratio);
@@ -331,16 +347,73 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
       ctx.clip();
     };
 
-    const drawView = (v: ViewInfo, left: number, right: number) => {
-      if (right <= left) return;
+    /** The fill around a source view: what the saved file will have there. */
+    const drawFill = (v: ViewInfo, level: number, left: number, right: number, missing: TileRef[]) => {
+      if (!framing?.fill || !inner || !clipBox) return;
+      const fill = framing.fill;
+      const [ax, ay, iw, ih] = inner;
+      if (fill.mode === "color") {
+        const [r, g, b] = fill.color;
+        ctx.fillStyle = `rgb(${r} ${g} ${b})`;
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        ctx.fillRect(clipBox.x0, clipBox.y0, clipBox.x1 - clipBox.x0, clipBox.y1 - clipBox.y0);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      } else if (fill.mode === "mirror") {
+        // Copies of the photo reflected about its edges, as far as the shape reaches.
+        const i0 = -Math.ceil(ax / iw - 1e-6);
+        const i1 = Math.ceil((framing.w - ax - iw) / iw - 1e-6);
+        const j0 = -Math.ceil(ay / ih - 1e-6);
+        const j1 = Math.ceil((framing.h - ay - ih) / ih - 1e-6);
+        for (let j = j0; j <= j1; j++) {
+          for (let i = i0; i <= i1; i++) {
+            if (i === 0 && j === 0) continue;
+            const odd = (n: number) => Math.abs(n) % 2 === 1;
+            const sx = odd(i) ? -1 : 1;
+            const sy = odd(j) ? -1 : 1;
+            const tx = odd(i) ? 2 * ax + (i + 1) * iw : i * iw;
+            const ty = odd(j) ? 2 * ay + (j + 1) * ih : j * ih;
+            const cell = { x0: X + (ax + i * iw) * S, y0: Y + (ay + j * ih) * S, x1: X + (ax + (i + 1) * iw) * S, y1: Y + (ay + (j + 1) * ih) * S };
+            ctx.save();
+            clipTo(left, right, cell);
+            const place = multiply(screen, multiply([sx, 0, 0, sy, tx, ty], toContent(v)));
+            drawLevel(v, level, left, right, true, missing, place, cell);
+            ctx.restore();
+          }
+        }
+      } else {
+        // The photo scaled to cover the shape, very soft and a little darker. A margin past
+        // the edges keeps the blur from fading at them.
+        const sigma = framing.blur ?? 0;
+        const c = Math.max((framing.w + 4 * sigma) / iw, (framing.h + 4 * sigma) / ih);
+        const cover = multiply(translation(framing.w / 2, framing.h / 2), multiply(scaling(c), translation(-(ax + iw / 2), -(ay + ih / 2))));
+        ctx.filter = `blur(${Math.max(0, sigma * S * ratio).toFixed(1)}px) brightness(0.85)`;
+        drawLevel(v, v.levels - 1, left, right, true, missing, multiply(screen, multiply(cover, toContent(v))), clipBox);
+        ctx.filter = "none";
+      }
+    };
+
+    const paintView = (v: ViewInfo, left: number, right: number, coarseMissing: TileRef[], fineMissing: TileRef[]) => {
       ctx.save();
       clipTo(left, right);
       const device = scaleOf(placeOf(v)) * ratio;
       const level = clamp(Math.floor(Math.log2(1 / device)), 0, v.levels - 1);
+      // A saved result already has its fill.
+      const filled = !!innerBox && !(v === after && afterIsResult);
+      if (filled) {
+        drawFill(v, level, left, right, coarseMissing);
+        ctx.save();
+        clipTo(left, right, innerBox);
+      }
       // The coarsest level (one or two tiles) stands in while sharper tiles load.
-      if (level !== v.levels - 1) drawLevel(v, v.levels - 1, left, right, true, coarse);
-      drawLevel(v, level, left, right, device * 2 ** level < 1, fine);
+      if (level !== v.levels - 1) drawLevel(v, v.levels - 1, left, right, true, coarseMissing, placeOf(v), filled ? innerBox : clipBox);
+      drawLevel(v, level, left, right, device * 2 ** level < 1, fineMissing, placeOf(v), filled ? innerBox : clipBox);
+      if (filled) ctx.restore();
       ctx.restore();
+    };
+
+    const drawView = (v: ViewInfo, left: number, right: number) => {
+      if (right <= left) return;
+      paintView(v, left, right, coarse, fine);
     };
 
     // While a new view of the same image (another look) loads, the previous one stands in.
@@ -348,13 +421,7 @@ export function Viewer({ before, after, compare, frame: framing = null, afterIsR
     if (before && standIn && standIn.id !== before.id) {
       const left = 0;
       const right = compare ? splitX : W;
-      ctx.save();
-      clipTo(left, right);
-      const device = scaleOf(placeOf(standIn)) * ratio;
-      const level = clamp(Math.floor(Math.log2(1 / device)), 0, standIn.levels - 1);
-      drawLevel(standIn, standIn.levels - 1, left, right, true, []);
-      drawLevel(standIn, level, left, right, device * 2 ** level < 1, []);
-      ctx.restore();
+      paintView(standIn, left, right, [], []);
     }
     const fineBefore = fine.length;
     if (before) drawView(before, 0, compare ? splitX : W);

@@ -278,6 +278,13 @@ pub async fn detect_faces(path: PathBuf) -> Result<Vec<crate::faces::Subject>> {
     blocking(move || crate::faces::detect_file(&path)).await
 }
 
+/// The centre of what stands out in a photo without faces (source pixels), for the crop to
+/// follow; None when nothing does.
+#[tauri::command]
+pub async fn find_focus(path: PathBuf) -> Result<Option<(f64, f64)>> {
+    blocking(move || crate::saliency::focus_file(&path)).await
+}
+
 /// A preview of skin retouching on an open view. `full` retouches at full resolution;
 /// otherwise at a level where faces are small, which is quick, for while sliders move.
 #[tauri::command]

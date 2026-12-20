@@ -7,8 +7,12 @@ import {
   cropMatrix,
   flipFrame,
   turnFrame,
+  fills,
   frameLabel,
+  innerSize,
   invert,
+  padded,
+  placementIsIdentity,
   isAxisAligned,
   isIdentity,
   multiply,
@@ -166,5 +170,53 @@ describe("labels", () => {
     expect(frameLabel(null)).toBe("the original framing");
     expect(frameLabel(frame({ aspect: [4, 5], quarter: 1 }))).toBe("a 4:5 crop, turned right");
     expect(frameLabel(frame({ angle: -2.5 }))).toBe("straightened 2.5°");
+  });
+});
+
+// The same cases as the fill and focus tests in src-tauri/src/frame.rs.
+describe("fills and the subject (same answers as Rust)", () => {
+  const filled = (mode: "blur" | "mirror", aspect: [number, number]) => frame({ aspect, fill: { mode } });
+
+  it("keeps the whole photo and pads to the shape", () => {
+    const f = frame({ aspect: [1, 1], fill: { mode: "color", color: [10, 20, 30] } });
+    expect(fills(f)).toBe(true);
+    expect(wantsFaces({ ...f, anchor: "faces" })).toBe(false);
+    let p = resolve(f, 400, 300);
+    expect(p.rect).toEqual([0, 0, 400, 300]);
+    expect([p.out, p.pad]).toEqual([
+      [400, 400],
+      [0, 50],
+    ]);
+    expect(innerSize(p)).toEqual([400, 300]);
+    expect(placementIsIdentity(p)).toBe(false);
+    p = resolve(filled("mirror", [16, 9]), 101, 101);
+    expect([p.out, p.pad]).toEqual([
+      [180, 101],
+      [39, 0],
+    ]);
+    p = resolve(filled("blur", [4, 3]), 400, 300);
+    expect([p.out, p.pad]).toEqual([
+      [400, 300],
+      [0, 0],
+    ]);
+    expect(placementIsIdentity(p)).toBe(true);
+    expect(fills({ ...f, crop: { x: 0, y: 0, w: 0.5, h: 0.5 } })).toBe(false);
+    expect(fills(filled("mirror", [0, 3]))).toBe(false);
+    p = resolve({ ...f, quarter: 1 }, 400, 300);
+    expect([p.out, p.pad]).toEqual([
+      [400, 400],
+      [50, 0],
+    ]);
+    expect(padded([3, 3], [5, 1])).toEqual({ out: [15, 3], at: [6, 0] });
+    expect(frameLabel(filled("blur", [4, 5]))).toBe("4:5, filled with a blur");
+  });
+
+  it("follows the subject when there are no faces", () => {
+    const f = frame({ aspect: [1, 1], anchor: "faces" });
+    expect(resolve(f, 400, 300, [], [380, 150]).rect).toEqual([100, 0, 300, 300]);
+    expect(resolve(f, 400, 300, [], null).rect).toEqual([50, 0, 300, 300]);
+    expect(resolve(f, 400, 300, [face(20, 100, 40)], [380, 150]).rect).toEqual([0, 0, 300, 300]);
+    expect(resolve({ ...f, anchor: "center" }, 400, 300, [], [380, 150]).rect).toEqual([50, 0, 300, 300]);
+    expect(resolve({ ...f, quarter: 1 }, 400, 300, [], [380, 150]).rect).toEqual([0, 100, 300, 300]);
   });
 });

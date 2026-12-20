@@ -11,14 +11,17 @@ import {
   NO_FRAME,
   canvasMatrix,
   cropMatrix,
+  fills,
   flipFrame,
   isIdentity,
   multiply,
   resolve,
   scaling,
+  translation,
   turnFrame,
   type Affine,
   type Box,
+  type Fill,
   type FrameSettings,
   type Placement,
   type Rect,
@@ -52,12 +55,26 @@ export function viewFraming(
   k: number,
   faces: Box[],
   editing: boolean,
+  focus: [number, number] | null = null,
 ): { placement: Placement; view: ViewFrame | null; source: Affine } {
   const f = frame ?? NO_FRAME;
   const scaled = faces.map((b) => ({ x: b.x * k, y: b.y * k, width: b.width * k, height: b.height * k }));
-  const placement = resolve(f, vw, vh, scaled);
+  const placement = resolve(f, vw, vh, scaled, focus && [focus[0] * k, focus[1] * k]);
   let view: ViewFrame | null = null;
-  if (editing) view = { m: canvasMatrix(f, vw, vh), w: placement.turned[0], h: placement.turned[1], clip: false };
+  // Filled around: the result as it will be saved, also while editing (there's no crop to move).
+  if (fills(f)) {
+    const [px, py] = placement.pad;
+    view = {
+      m: multiply(translation(px, py), cropMatrix(f, vw, vh, placement)),
+      w: placement.out[0],
+      h: placement.out[1],
+      clip: true,
+      inner: [px, py, placement.rect[2], placement.rect[3]],
+      fill: f.fill,
+      // Rust blurs a 1/40 copy with σ 1.5: about 60 full-size pixels.
+      blur: 60 * k,
+    };
+  } else if (editing) view = { m: canvasMatrix(f, vw, vh), w: placement.turned[0], h: placement.turned[1], clip: false };
   else if (!isIdentity(frame)) view = { m: cropMatrix(f, vw, vh, placement), w: placement.rect[2], h: placement.rect[3], clip: true };
   // Source pixels → content pixels, for drawing on the photo (faces).
   const source = multiply(view?.m ?? [1, 0, 0, 1, 0, 0], scaling(k));
@@ -74,6 +91,22 @@ export function useCropSmallFix() {
     run: () => updateSettings({ upscale: { factor: 2, model: ai ? "photo" : "lanczos", denoise: 100 } }),
   };
 }
+
+/** The ways to fit a shape: crop, or keep the whole photo and fill around it. */
+const FILLS: { id: "crop" | Fill["mode"]; label: string; hint: string; fill: (was: Fill | null | undefined) => Fill | null }[] = [
+  { id: "crop", label: "Crop", hint: "Cut the photo to the shape", fill: () => null },
+  { id: "blur", label: "Blur", hint: "Fill around the photo with a soft blur of itself", fill: () => ({ mode: "blur" }) },
+  { id: "mirror", label: "Mirror", hint: "Fill around the photo with its edges mirrored", fill: () => ({ mode: "mirror" }) },
+  {
+    id: "color",
+    label: "Colour",
+    hint: "Fill around the photo with one colour",
+    fill: (was) => (was?.mode === "color" ? was : { mode: "color", color: [255, 255, 255] }),
+  },
+];
+
+const toHex = (c: [number, number, number]) => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+const fromHex = (h: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) || 0) as [number, number, number];
 
 const FRAME_KINDS = new Set(["framed", "cropSmall", "frameAnimation"]);
 
@@ -103,7 +136,7 @@ export function FramePanel() {
   }, [item?.id, item?.inspection, item?.people, item?.detecting, f.anchor, detectFaces]);
 
   const change = (next: FrameSettings, label: string) => setEdit({ frame: tidy(next) }, label);
-  const placement = useMemo(() => (info ? resolve(f, info.width, info.height, frameFaces(item)) : null), [f, info, item]);
+  const placement = useMemo(() => (info ? resolve(f, info.width, info.height, frameFaces(item), item?.focus ?? null) : null), [f, info, item]);
   const leave = () => {
     const back = useInspectorTab.getState().back;
     setTab(back === "frame" ? "convert" : back);
@@ -142,7 +175,7 @@ export function FramePanel() {
       } else if (key === "x") {
         stop();
         if (f.aspect) change({ ...f, aspect: [f.aspect[1], f.aspect[0]], crop: null }, "Swap crop shape");
-      } else if (e.key.startsWith("Arrow") && placement && item && !target.closest("[role=radio], [role=slider], [role=tab]")) {
+      } else if (e.key.startsWith("Arrow") && placement && item && !fills(f) && !target.closest("[role=radio], [role=slider], [role=tab]")) {
         stop();
         const step = e.shiftKey ? 10 : 1;
         const [dx, dy] = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key] ?? [0, 0];
@@ -215,20 +248,62 @@ export function FramePanel() {
             <ArrowLeftRight size={14} aria-hidden="true" />
           </button>
         </div>
-        <Toggle
-          checked={f.anchor === "faces"}
-          onChange={(on) => change({ ...f, anchor: on ? "faces" : "center" }, on ? "Keep faces in frame" : "Center the crop")}
-          label="Keep faces in the frame"
-        />
+        {f.aspect && (
+          <>
+            <p className="field-label" id="fill-label">
+              When the photo doesn't fit
+            </p>
+            <div className="chip-group" role="radiogroup" aria-labelledby="fill-label">
+              {FILLS.map((o) => {
+                const on = (f.fill?.mode ?? "crop") === o.id;
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    title={o.hint}
+                    className={`chip${on ? " is-active" : ""}`}
+                    onClick={() => change({ ...f, crop: null, fill: o.fill(f.fill) }, o.label === "Crop" ? "Crop to fit" : `Fill with ${o.label.toLowerCase()}`)}
+                  >
+                    {o.label}
+                  </button>
+                );
+              })}
+              {f.fill?.mode === "color" && (
+                <input
+                  type="color"
+                  className="fill-color"
+                  aria-label="Fill colour"
+                  value={toHex(f.fill.color)}
+                  onChange={(e) => change({ ...f, fill: { mode: "color", color: fromHex(e.target.value) } }, "Fill colour")}
+                />
+              )}
+            </div>
+          </>
+        )}
+        {!fills(f) && (
+          <Toggle
+            checked={f.anchor === "faces"}
+            onChange={(on) => change({ ...f, anchor: on ? "faces" : "center" }, on ? "Keep the subject in frame" : "Center the crop")}
+            label="Keep the subject in the frame"
+          />
+        )}
         <p className="field-hint">
-          {f.crop
-            ? "Placed by hand. Choose a shape again to place it automatically."
-            : f.anchor === "faces"
-              ? hasOwn(item, "frame")
-                ? "Centered on the people in this photo."
-                : "Each photo is cropped around its own people."
-              : "Centered."}{" "}
-          Drag the box or its corners on the photo.
+          {fills(f)
+            ? "The whole photo is kept; the rest of the shape is filled. Nothing is made up."
+            : f.crop
+              ? "Placed by hand. Choose a shape again to place it automatically."
+              : f.anchor === "faces"
+                ? hasOwn(item, "frame")
+                  ? item.people?.length
+                    ? "Centered on the people in this photo."
+                    : item.focus
+                      ? "Centered on what stands out in this photo."
+                      : "Centered."
+                  : "Each photo is cropped around its own people, or else what stands out."
+                : "Centered."}
+          {!fills(f) && " Drag the box or its corners on the photo."}
         </p>
       </section>
 
