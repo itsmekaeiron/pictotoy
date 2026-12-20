@@ -1,5 +1,5 @@
 // The Frame tab: turn, mirror, straighten and crop, with the crop drawn on the photo.
-import { ArrowLeftRight, Check, FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw, X } from "lucide-react";
+import { ArrowLeftRight, Check, FlipHorizontal2, FlipVertical2, RotateCcw, RotateCcwSquare, RotateCwSquare, X } from "lucide-react";
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "motion/react";
 import { useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
@@ -308,34 +308,44 @@ export function FramePanel() {
         </p>
       </section>
 
+      {/* Worded buttons: icon-only, turning looked like Reset and the mirror icons said little. */}
       <section className="setting-section" aria-label="Turn and mirror">
-        <p className="field-label">Turn</p>
-        <div className="icon-row">
-          <button type="button" className="tool-button" aria-label="Turn left (Shift+R)" title="Turn left (Shift+R)" onClick={() => change(turnFrame(f, false), "Turn left")}>
-            <RotateCcw size={16} aria-hidden="true" />
+        <p className="field-label" id="turn-label">
+          Turn
+        </p>
+        <div className="labeled-row" role="group" aria-labelledby="turn-label">
+          <button type="button" className="labeled-tool" title="Turn left a quarter (Shift+R)" aria-keyshortcuts="Shift+R" onClick={() => change(turnFrame(f, false), "Turn left")}>
+            <RotateCcwSquare size={16} aria-hidden="true" />
+            Left
           </button>
-          <button type="button" className="tool-button" aria-label="Turn right (R)" title="Turn right (R)" onClick={() => change(turnFrame(f), "Turn right")}>
-            <RotateCw size={16} aria-hidden="true" />
+          <button type="button" className="labeled-tool" title="Turn right a quarter (R)" aria-keyshortcuts="R" onClick={() => change(turnFrame(f), "Turn right")}>
+            <RotateCwSquare size={16} aria-hidden="true" />
+            Right
           </button>
+        </div>
+        <p className="field-label" id="mirror-label">
+          Mirror
+        </p>
+        <div className="labeled-row" role="group" aria-labelledby="mirror-label">
           <button
             type="button"
-            className={`tool-button${f.flipH ? " is-active" : ""}`}
+            className={`labeled-tool${f.flipH ? " is-active" : ""}`}
             aria-pressed={f.flipH}
-            aria-label="Mirror left to right"
             title="Mirror left to right"
             onClick={() => change(flipFrame(f, true), "Mirror")}
           >
             <FlipHorizontal2 size={16} aria-hidden="true" />
+            Left to right
           </button>
           <button
             type="button"
-            className={`tool-button${f.flipV ? " is-active" : ""}`}
+            className={`labeled-tool${f.flipV ? " is-active" : ""}`}
             aria-pressed={f.flipV}
-            aria-label="Flip upside down"
             title="Flip upside down"
             onClick={() => change(flipFrame(f, false), "Flip")}
           >
             <FlipVertical2 size={16} aria-hidden="true" />
+            Upside down
           </button>
         </div>
       </section>

@@ -2763,6 +2763,50 @@ kbd {
   border-radius: var(--radius-small);
 }
 
+/* Turn and mirror: an icon and a word, two to a row. */
+.labeled-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1);
+}
+
+.labeled-row + .field-label {
+  margin-top: var(--space-3);
+}
+
+.labeled-tool {
+  display: inline-flex;
+  height: var(--size-control);
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--type-small);
+  white-space: nowrap;
+}
+
+.labeled-tool:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.labeled-tool.is-active {
+  border-color: var(--border-accent);
+  background: var(--surface-selected);
+  color: var(--accent-strong);
+}
+
+.labeled-tool:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 .chip-icon {
   display: inline-flex;
   align-items: center;
