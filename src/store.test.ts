@@ -13,6 +13,8 @@ vi.mock("./ipc", async (original) => ({
   },
 }));
 
+import { selectionOf } from "./selection";
+
 type Store = typeof import("./store");
 let useWorkspaceStore: Store["useWorkspaceStore"];
 
@@ -30,7 +32,7 @@ const s = () => useWorkspaceStore.getState();
 const look = (id: "sakura" | "momiji") => ({ id, strength: 100, recipe: null });
 
 beforeEach(async () => {
-  useWorkspaceStore.setState({ items: [], selectedId: null, past: [], future: [] });
+  useWorkspaceStore.setState({ items: [], selectedId: null, selectedIds: [], anchorId: null, copied: null, past: [], future: [] });
   useWorkspaceStore.setState((st) => ({ settings: { ...st.settings, look: null, frame: null, quality: 100 } }));
   await s().addPaths(["C:/p/a.jpg", "C:/p/b.jpg"]);
 });
@@ -101,5 +103,84 @@ describe("Reset this photo", () => {
     expect(titles()[titles().length - 1]).toBe("Reset · a.jpg");
     s().undo();
     expect(s().items.find((i) => i.id === a)!.own!.look).toEqual(look("sakura"));
+  });
+});
+
+describe("several photos at once", () => {
+  const frame = { quarter: 0, flipH: false, flipV: false, angle: 0, aspect: null, crop: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 }, anchor: "faces" as const, free: true };
+  const own = (name: string) => s().items.find((i) => i.name === name)!.own;
+  beforeEach(async () => {
+    await s().addPaths(["C:/p/c.jpg"]);
+  });
+
+  it("selects with Ctrl, Shift and Ctrl+A, and a plain click goes back to one", () => {
+    s().selectItem(idOf("a.jpg"));
+    s().toggleSelect(idOf("c.jpg"));
+    expect(selectionOf(s()).map((i) => i.name)).toEqual(["a.jpg", "c.jpg"]);
+    expect(s().selectedId).toBe(idOf("c.jpg"));
+    s().selectItem(idOf("a.jpg"));
+    s().selectRange(idOf("c.jpg"));
+    expect(selectionOf(s())).toHaveLength(3);
+    s().selectItem(idOf("b.jpg"));
+    expect(selectionOf(s())).toHaveLength(1);
+    s().selectAll();
+    expect(selectionOf(s())).toHaveLength(3);
+    s().clearSelection();
+    expect(selectionOf(s()).map((i) => i.name)).toEqual(["b.jpg"]);
+  });
+
+  it("\"These 3 photos\" gives them all the shown photo's edit, and edits reach all of them", () => {
+    s().selectItem(idOf("a.jpg"));
+    s().selectAll();
+    s().setOwn(idOf("a.jpg"), "look", true);
+    s().setEdit({ look: look("momiji") }, "Look: Momiji");
+    for (const n of ["a.jpg", "b.jpg", "c.jpg"]) expect(own(n)!.look).toEqual(look("momiji"));
+    expect(titles().slice(-2)).toEqual(["Own look · 3 photos", "Look: Momiji · 3 photos"]);
+    // Back to the default for all three, in one step.
+    s().setOwn(idOf("a.jpg"), "look", false);
+    for (const n of ["a.jpg", "b.jpg", "c.jpg"]) expect(own(n)).toBeUndefined();
+    s().undo();
+    expect(own("c.jpg")!.look).toEqual(look("momiji"));
+  });
+
+  it("a crop placed by hand is placed again on the other photos", () => {
+    s().selectItem(idOf("a.jpg"));
+    s().selectAll();
+    s().setOwn(idOf("a.jpg"), "frame", true);
+    s().setEdit({ frame }, "Crop");
+    expect(own("a.jpg")!.frame).toEqual(frame);
+    // 0.5 × 0.5 of a 400 × 300 photo is 200 × 150 px: 4:3, placed automatically.
+    expect(own("b.jpg")!.frame).toEqual({ ...frame, free: undefined, crop: null, aspect: [4, 3] });
+  });
+
+  it("removes and resets several photos as one step each", () => {
+    s().selectItem(idOf("a.jpg"));
+    s().toggleSelect(idOf("b.jpg"));
+    s().setOwn(idOf("b.jpg"), "look", true);
+    s().resetPhotos(selectionOf(s()).map((i) => i.id));
+    expect(own("a.jpg")).toBeUndefined();
+    expect(own("b.jpg")).toBeUndefined();
+    s().removeItems([idOf("a.jpg"), idOf("b.jpg")]);
+    expect(s().items.map((i) => i.name)).toEqual(["c.jpg"]);
+    expect(titles()[titles().length - 1]).toBe("Remove 2 photos");
+    s().undo();
+    expect(s().items.map((i) => i.name)).toEqual(["a.jpg", "b.jpg", "c.jpg"]);
+  });
+
+  it("copies one photo's edits and pastes the chosen ones on the selected photos", () => {
+    const a = idOf("a.jpg");
+    s().selectItem(a);
+    s().setOwn(a, "look", true);
+    s().setEdit({ look: look("sakura") });
+    s().setOwnFrame(a, frame);
+    s().copyEdits();
+    s().selectItem(idOf("b.jpg"));
+    s().toggleSelect(idOf("c.jpg"));
+    s().pasteEdits(["look", "frame"]);
+    expect(own("b.jpg")).toEqual({ look: look("sakura"), frame: { ...frame, free: undefined, crop: null, aspect: [4, 3] } });
+    expect(own("c.jpg")!.look).toEqual(look("sakura"));
+    expect(titles()[titles().length - 1]).toBe("Paste edits · 2 photos");
+    s().undo();
+    expect(own("b.jpg")).toBeUndefined();
   });
 });

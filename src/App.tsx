@@ -66,7 +66,9 @@ import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { entryTitle } from "./history";
 import { chosenSubjects, editsInView, hasOwn, hasPhotoEdits, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, detectPlatform } from "./Titlebar";
+import { PasteDialog } from "./PasteDialog";
 import { QUEUE_WINDOW_MIN, queueWindow, revealTop } from "./queueWindow";
+import { isSelected, selectionCount, selectionOf } from "./selection";
 import { viewerControls } from "./viewer/controls";
 import type { GpuGrade, GpuLut } from "./viewer/gpuLook";
 import { cachedLut, checkGpu, gpuUsable, loadLut, lutKey, useGpuCheck } from "./viewer/lutCache";
@@ -170,7 +172,18 @@ function App() {
         return;
       }
       if (isTyping(event)) return;
-      if (mod && key === "v" && !event.shiftKey) {
+      const many = selectionCount(store) > 1;
+      if (mod && key === "a" && !event.shiftKey) {
+        event.preventDefault();
+        store.selectAll();
+      } else if (mod && event.shiftKey && key === "c") {
+        event.preventDefault();
+        store.copyEdits();
+      } else if (mod && event.shiftKey && key === "v") {
+        event.preventDefault();
+        if (store.copied) store.setPasteOpen(true);
+        else store.notify(`Nothing to paste yet: select a photo and press ${MOD}Shift+C to copy its edits.`);
+      } else if (mod && key === "v" && !event.shiftKey) {
         event.preventDefault();
         void store.paste();
       } else if (mod && key === "z" && !event.shiftKey) {
@@ -181,15 +194,23 @@ function App() {
         store.redo();
       } else if ((event.key === "Delete" || event.key === "Backspace") && store.selectedId) {
         event.preventDefault();
-        store.removeItem(store.selectedId);
+        if (many) store.removeItems(selectionOf(store).map((i) => i.id));
+        else store.removeItem(store.selectedId);
       } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
         event.preventDefault();
         const delta = event.key === "ArrowUp" ? -1 : 1;
         if (event.altKey) store.moveSelected(delta);
-        else store.selectAdjacent(delta);
+        else if (event.shiftKey) {
+          // Grow or shrink the selection from where it started.
+          const at = store.items.findIndex((i) => i.id === store.selectedId);
+          const next = store.items[at + delta];
+          if (next) store.selectRange(next.id);
+        } else store.selectAdjacent(delta);
       } else if (key === "c" && !mod && !event.altKey && !event.shiftKey && store.selectedId) {
         event.preventDefault();
         useInspectorTab.getState().setTab("frame");
+      } else if (event.key === "Escape" && many) {
+        store.clearSelection();
       } else if (event.key === "Escape" && store.batchIds.length > 0) {
         store.cancelAll();
       }
@@ -215,6 +236,7 @@ function App() {
               mod={MOD}
             />
             <AboutDialog />
+            <PasteDialog />
             <Toast />
             <PerfOverlay />
           </section>
@@ -381,9 +403,56 @@ function metaLine(item: QueueItem, paused: boolean) {
 }
 
 // Memoized: with hundreds of files, a change to one row (inspected, converting) re-renders only it.
+/** With several photos selected: how many, and what can be done to all of them. */
+function SelectionBar() {
+  const count = useWorkspaceStore(selectionCount);
+  const canPaste = useWorkspaceStore((s) => !!s.copied);
+  const s = useWorkspaceStore.getState;
+  if (count < 2) return null;
+  return (
+    <div className="selection-bar" role="toolbar" aria-label={`${count} photos selected`}>
+      <span className="selection-count" aria-live="polite">
+        {count} selected
+      </span>
+      <Hint label={`Convert these ${count} photos`}>
+        <button className="icon-button" type="button" aria-label={`Convert these ${count} photos`} onClick={() => void s().retry(selectedIdsNow())}>
+          <ArrowDownToLine size={15} aria-hidden="true" />
+        </button>
+      </Hint>
+      <Hint label={canPaste ? `Paste edits on these ${count} photos (${MOD}Shift+V)` : `Copy a photo's edits first (${MOD}Shift+C)`}>
+        <button className="icon-button" type="button" aria-label={`Paste edits on these ${count} photos`} disabled={!canPaste} onClick={() => s().setPasteOpen(true)}>
+          <ClipboardPaste size={15} aria-hidden="true" />
+        </button>
+      </Hint>
+      <Hint label={`Reset these ${count} photos`}>
+        <button className="icon-button" type="button" aria-label={`Reset these ${count} photos`} onClick={() => s().resetPhotos(selectedIdsNow())}>
+          <RotateCcw size={15} aria-hidden="true" />
+        </button>
+      </Hint>
+      <Hint label={`Remove these ${count} photos (Delete)`}>
+        <button className="icon-button" type="button" aria-label={`Remove these ${count} photos`} onClick={() => s().removeItems(selectedIdsNow())}>
+          <Trash2 size={15} aria-hidden="true" />
+        </button>
+      </Hint>
+      <Hint label="Select one photo again (Esc)">
+        <button className="icon-button" type="button" aria-label="Clear the selection" onClick={() => s().clearSelection()}>
+          <X size={15} aria-hidden="true" />
+        </button>
+      </Hint>
+    </div>
+  );
+}
+
+/** The selected photos' ids, in queue order, as they are now. */
+const selectedIdsNow = () => selectionOf(useWorkspaceStore.getState()).map((i) => i.id);
+
 // `still`: rows of a windowed queue mount and unmount as it scrolls, so they don't fly in or out.
 const QueueRow = memo(function QueueRow({ item, index, onDragStart, still = false }: { item: QueueItem; index: number; onDragStart: () => void; still?: boolean }) {
   const selected = useWorkspaceStore((s) => s.selectedId === item.id);
+  // In a selection of several (shown or not); `many` is the selection's size when this row is in it.
+  const inSelection = useWorkspaceStore((s) => isSelected(s, item.id));
+  const many = useWorkspaceStore((s) => (isSelected(s, item.id) ? selectionCount(s) : 1));
+  const hasCopied = useWorkspaceStore((s) => !!s.copied && s.copied.fromId !== item.id);
   const paused = useWorkspaceStore((s) => s.paused);
   const removeItem = useWorkspaceStore((s) => s.removeItem);
   const selectItem = useWorkspaceStore((s) => s.selectItem);
@@ -409,15 +478,22 @@ const QueueRow = memo(function QueueRow({ item, index, onDragStart, still = fals
       exit={still ? undefined : reduced ? { opacity: 0 } : { opacity: 0, scale: 0.97, height: 0, transition: snappy }}
       whileDrag={reduced ? undefined : { scale: 1.02 }}
       transition={snappy}
-      className={`queue-item${selected ? " is-selected" : ""}${item.status === "failed" || item.status === "unreadable" ? " is-failed" : ""}`}
+      className={`queue-item${selected ? " is-selected" : inSelection ? " is-also-selected" : ""}${item.status === "failed" || item.status === "unreadable" ? " is-failed" : ""}`}
     >
       <ContextMenu.Root>
-      <ContextMenu.Trigger asChild onContextMenu={() => selectItem(item.id)}>
+      {/* A right-click inside the selection keeps it, so its menu acts on all of them. */}
+      <ContextMenu.Trigger asChild onContextMenu={() => !inSelection && selectItem(item.id)}>
       <button
         type="button"
         className="queue-item-main"
-        onClick={() => selectItem(item.id)}
-        aria-pressed={selected}
+        onClick={(e) => {
+          const s = useWorkspaceStore.getState();
+          if (e.shiftKey) s.selectRange(item.id);
+          else if (e.ctrlKey || e.metaKey) s.toggleSelect(item.id);
+          else selectItem(item.id);
+        }}
+        aria-pressed={inSelection}
+        aria-current={selected || undefined}
         aria-keyshortcuts="Shift+F10"
         title={item.path}
       >
@@ -445,10 +521,14 @@ const QueueRow = memo(function QueueRow({ item, index, onDragStart, still = fals
       </button>
       </ContextMenu.Trigger>
         <ContextMenu.Portal>
-          <ContextMenu.Content className="menu" aria-label={`Actions for ${item.name}`}>
-            <MenuItem onSelect={() => void retry([item.id])} disabled={!isRunnable(item) || blocked}>
-              {convertLabel}
-            </MenuItem>
+          <ContextMenu.Content className="menu" aria-label={many > 1 ? `Actions for ${many} photos` : `Actions for ${item.name}`}>
+            {many > 1 ? (
+              <MenuItem onSelect={() => void retry(selectedIdsNow())}>Convert {many} photos</MenuItem>
+            ) : (
+              <MenuItem onSelect={() => void retry([item.id])} disabled={!isRunnable(item) || blocked}>
+                {convertLabel}
+              </MenuItem>
+            )}
             <MenuItem onSelect={() => setCompare(true)} shortcut="Space" disabled={!item.inspection}>
               Compare with the result
             </MenuItem>
@@ -464,12 +544,30 @@ const QueueRow = memo(function QueueRow({ item, index, onDragStart, still = fals
               Move down
             </MenuItem>
             <ContextMenu.Separator className="menu-separator" />
-            <MenuItem onSelect={() => useWorkspaceStore.getState().resetPhoto(item.id)} disabled={!hasPhotoEdits(item)}>
-              Reset this photo
+            <MenuItem onSelect={() => useWorkspaceStore.getState().copyEdits(item.id)} shortcut={`${MOD}Shift+C`} disabled={many > 1}>
+              Copy edits
             </MenuItem>
-            <MenuItem onSelect={() => removeItem(item.id)} shortcut="Delete">
-              {active ? "Cancel and remove" : "Remove from queue"}
+            <MenuItem onSelect={() => useWorkspaceStore.getState().setPasteOpen(true)} shortcut={`${MOD}Shift+V`} disabled={!hasCopied}>
+              {many > 1 ? `Paste edits on ${many} photos…` : "Paste edits…"}
             </MenuItem>
+            <ContextMenu.Separator className="menu-separator" />
+            {many > 1 ? (
+              <>
+                <MenuItem onSelect={() => useWorkspaceStore.getState().resetPhotos(selectedIdsNow())}>Reset {many} photos</MenuItem>
+                <MenuItem onSelect={() => useWorkspaceStore.getState().removeItems(selectedIdsNow())} shortcut="Delete">
+                  Remove {many} photos
+                </MenuItem>
+              </>
+            ) : (
+              <>
+                <MenuItem onSelect={() => useWorkspaceStore.getState().resetPhoto(item.id)} disabled={!hasPhotoEdits(item)}>
+                  Reset this photo
+                </MenuItem>
+                <MenuItem onSelect={() => removeItem(item.id)} shortcut="Delete">
+                  {active ? "Cancel and remove" : "Remove from queue"}
+                </MenuItem>
+              </>
+            )}
           </ContextMenu.Content>
         </ContextMenu.Portal>
       </ContextMenu.Root>
@@ -549,6 +647,8 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
           </Hint>
         </div>
       </div>
+
+      <SelectionBar />
 
       <motion.div className="queue-content" layoutScroll ref={scrollRef}>
         {items.length === 0 ? (

@@ -3,6 +3,7 @@ import { Segmented } from "./controls";
 import { frameLabel, type FrameSettings } from "./frame";
 import { lookLabel } from "./LookStudio";
 import { retouchLabel } from "./Retouch";
+import { selectionCount } from "./selection";
 import { hasOwn, useWorkspaceStore, type EditKey } from "./store";
 
 const NOUN: Record<EditKey, string> = { look: "look", retouch: "retouch", frame: "framing" };
@@ -14,6 +15,9 @@ export function EditScope({ kind }: { kind: EditKey }) {
   const setOwn = useWorkspaceStore((s) => s.setOwn);
   const useForAll = useWorkspaceStore((s) => s.useForAll);
   const notify = useWorkspaceStore((s) => s.notify);
+  // With several photos selected, "This photo" is all of them.
+  const count = useWorkspaceStore(selectionCount);
+  const many = count > 1;
   const noun = NOUN[kind];
   const own = hasOwn(selected, kind);
   const describe = (v: typeof fallback) =>
@@ -33,7 +37,7 @@ export function EditScope({ kind }: { kind: EditKey }) {
     if (mine === own) return;
     setOwn(selected.id, kind, mine);
     if (!mine) {
-      notify(`${selected.name} uses the default ${noun} again.`, {
+      notify(`${many ? `These ${count} photos use` : `${selected.name} uses`} the default ${noun} again.`, {
         label: "Undo",
         run: () => useWorkspaceStore.getState().undo(),
       });
@@ -46,14 +50,23 @@ export function EditScope({ kind }: { kind: EditKey }) {
         label={`Apply the ${noun} to`}
         options={[
           { value: false, label: "All photos" },
-          { value: true, label: "This photo" },
+          { value: true, label: many ? `These ${count} photos` : "This photo" },
         ]}
         value={own}
         onChange={choose}
       />
       {own ? (
         <p className="field-hint">
-          Only <strong>{selected.name}</strong> uses this {noun}. Other photos use {describe(fallback)}.{" "}
+          {many ? (
+            <>
+              Changes apply to the <strong>{count} selected photos</strong>, each as its own {noun}.
+            </>
+          ) : (
+            <>
+              Only <strong>{selected.name}</strong> uses this {noun}.
+            </>
+          )}{" "}
+          Other photos use {describe(fallback)}.{" "}
           <button
             type="button"
             className="inline-link"
@@ -72,7 +85,9 @@ export function EditScope({ kind }: { kind: EditKey }) {
         <p className="field-hint">
           {others > 0
             ? `Changes apply to every photo except ${others} with ${others === 1 ? "its" : "their"} own ${noun}.`
-            : `Changes apply to every photo. Choose "This photo" to give ${selected.name} its own.`}
+            : many
+              ? `Changes apply to every photo. Choose "These ${count} photos" to give them their own.`
+              : `Changes apply to every photo. Choose "This photo" to give ${selected.name} its own.`}
         </p>
       )}
     </section>

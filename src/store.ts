@@ -23,6 +23,7 @@ import {
 } from "./ipc";
 import { changed, entryTitle, record, replay, type Entry, type Snap } from "./history";
 import { deleteCustomPreset, loadCustomPresets, saveCustomPreset, type Preset } from "./presets";
+import { frameFor, pastedEdits, rangeIds, selectionOf, toggleIn, type CopiedEdits, type EditKind } from "./selection";
 
 export type ItemStatus =
   | "inspecting"
@@ -112,7 +113,16 @@ export function runKey(settings: ConvertSettings, item: QueueItem) {
 type WorkspaceStore = {
   formats: FormatEntry[];
   items: QueueItem[];
+  /** The photo shown and edited. */
   selectedId: string | null;
+  /** Photos selected together with it (Shift/Ctrl-click, Ctrl+A); see `selectionOf`. */
+  selectedIds: string[];
+  /** Where a Shift-click range starts. */
+  anchorId: string | null;
+  /** Edits copied from a photo, to paste on others. */
+  copied: CopiedEdits | null;
+  /** The paste dialog (choose which edits) is open. */
+  pasteOpen: boolean;
   settings: ConvertSettings;
   /** Whether AI upscaling can run (null until the GPU probe answers). */
   upscaler: UpscalerStatus | null;
@@ -149,7 +159,24 @@ type WorkspaceStore = {
   addPaths: (paths: string[]) => Promise<void>;
   removeItem: (id: string) => void;
   clearQueue: () => void;
+  /** Select one photo (a plain click). */
   selectItem: (id: string | null) => void;
+  /** Ctrl-click: add a photo to the selection, or take it out. */
+  toggleSelect: (id: string) => void;
+  /** Shift-click: select from the last clicked photo to this one. */
+  selectRange: (id: string) => void;
+  selectAll: () => void;
+  /** Back to the shown photo alone. */
+  clearSelection: () => void;
+  /** Remove several photos as one change. */
+  removeItems: (ids: string[]) => void;
+  /** "Reset" for several photos as one change. */
+  resetPhotos: (ids: string[]) => void;
+  /** Copy a photo's look, retouch and framing (the shown photo's by default). */
+  copyEdits: (id?: string) => void;
+  setPasteOpen: (open: boolean) => void;
+  /** Give the selected photos the copied edits of these kinds, as their own. */
+  pasteEdits: (kinds: EditKind[]) => void;
   selectAdjacent: (delta: number) => void;
   /** Kept for callers; a drag's steps are one history entry anyway. */
   beginReorder: () => void;
@@ -169,7 +196,10 @@ type WorkspaceStore = {
   setOwnFrame: (id: string, frame: FrameSettings | null, label?: string) => void;
   /** Put a photo's framing back as it was (`own` undefined: it follows the default again). */
   restoreFrame: (id: string, own: FrameSettings | null | undefined, fallback: FrameSettings | null) => void;
-  /** Give a photo its own look or retouch (starting from the default), or return it to the default. */
+  /**
+   * Give a photo its own look or retouch (starting from the default), or return it to the default.
+   * With several photos selected, it's all of them, and they start from the shown photo's.
+   */
   setOwn: (id: string, key: EditKey, own: boolean) => void;
   /** Make a photo's own look (or retouch) the default, for every photo without one of its own. */
   useForAll: (id: string, key: EditKey) => void;
@@ -266,6 +296,22 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       past: record(state.past, { label, photoId, photoName, before, after, time: Date.now(), mergeKey: merge && `${merge}|${photoId}` }, ++entryId),
       future: [],
     }));
+  };
+  /** The photos an edit of the shown photo applies to, and what history calls them. */
+  const editTargets = () => {
+    const s = get();
+    const sel = selectionOf(s);
+    const primary = sel.find((i) => i.id === s.selectedId);
+    const scope = primary && sel.length > 1 ? { ...primary, name: `${sel.length} photos` } : primary;
+    return { sel, primary, scope };
+  };
+  /** The shown photo's edit, made right for another selected photo: a crop is placed again. */
+  const forPhoto = <K extends EditKey>(key: K, value: OwnEdits[K], primary: QueueItem | undefined, target: QueueItem): OwnEdits[K] =>
+    key === "frame" && primary && target.id !== primary.id ? (frameFor(value as FrameSettings | null, primary.inspection?.info) as OwnEdits[K]) : value;
+  const withoutOwn = (i: QueueItem, key: EditKey): QueueItem => {
+    const next: OwnEdits = { ...i.own };
+    delete next[key];
+    return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
   };
   const revive = (item: QueueItem): QueueItem =>
     isActive(item) ? { ...item, status: "cancelled", progress: undefined, stage: undefined } : item;
@@ -421,6 +467,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     }
   };
 
+  /** A photo without its own edits, everyone in it retouched again and drawn faces gone. */
+  const resetOne = (i: QueueItem): QueueItem => ({
+    ...i,
+    own: undefined,
+    people: i.people?.some((p) => p.drawn || !p.on) ? i.people.filter((p) => !p.drawn).map((p) => ({ ...p, on: true })) : i.people,
+  });
   const cancelItems = (items: QueueItem[]) => {
     const byBatch = new Map<number, string[]>();
     for (const item of items) {
@@ -435,6 +487,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     formats: [],
     items: [],
     selectedId: null,
+    selectedIds: [],
+    anchorId: null,
+    copied: null,
+    pasteOpen: false,
     settings: {
       format: "png",
       lossless: true,
@@ -595,8 +651,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     setEdit: (patch, label) => {
       // Framing redraws the same view, so there's no new preview to time.
       if (Object.keys(patch).some((k) => k !== "frame")) perf.editStarted();
-      const { items, selectedId } = get();
-      const selected = items.find((i) => i.id === selectedId);
+      // The shown photo's own edit goes to every selected photo; otherwise the default changes.
+      const { sel, primary: selected, scope } = editTargets();
       const ownPatch: OwnEdits = {};
       const defaults: Partial<ConvertSettings> = {};
       const keys = Object.keys(patch) as EditKey[];
@@ -606,13 +662,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       }
       const name = label ?? ({ look: "Look", retouch: "Retouch", frame: "Frame" } as const)[keys[0]];
       const own = Object.keys(ownPatch).length > 0;
+      const targets = new Set(sel.map((i) => i.id));
       change(
         name,
-        own ? selected : "all",
+        own ? scope : "all",
         () => {
           if (own) {
             set((state) => ({
-              items: state.items.map((i) => (i.id === selectedId ? { ...i, own: { ...i.own, ...ownPatch } } : i)),
+              items: state.items.map((i) => {
+                if (!targets.has(i.id)) return i;
+                const mine: OwnEdits = {};
+                for (const k of Object.keys(ownPatch) as EditKey[]) mine[k] = forPhoto(k, ownPatch[k], selected, i) as never;
+                return { ...i, own: { ...i.own, ...mine } };
+              }),
             }));
           }
           if (Object.keys(defaults).length > 0) set((state) => ({ settings: { ...state.settings, ...defaults } }));
@@ -652,14 +714,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
     setOwn: (id, key, own) => {
       const noun = { look: "look", retouch: "retouch", frame: "framing" }[key];
-      change(own ? `Own ${noun}` : `Shared ${noun}`, get().items.find((i) => i.id === id), () =>
+      const t = editTargets();
+      // Several selected (the shown photo among them): all of them, starting from what it shows.
+      const many = t.sel.length > 1 && t.primary?.id === id;
+      const photo = many ? t.primary! : get().items.find((i) => i.id === id);
+      if (!photo) return;
+      const targets = new Set(many ? t.sel.map((i) => i.id) : [id]);
+      const start = settingsFor(get().settings, photo)[key];
+      change(own ? `Own ${noun}` : `Shared ${noun}`, many ? t.scope : photo, () =>
         set((state) => ({
           items: state.items.map((i) => {
-            if (i.id !== id) return i;
-            const next: OwnEdits = { ...i.own };
-            if (own) next[key] = state.settings[key] as never;
-            else delete next[key];
-            return { ...i, own: Object.keys(next).length > 0 ? next : undefined };
+            if (!targets.has(i.id)) return i;
+            if (!own) return withoutOwn(i, key);
+            return { ...i, own: { ...i.own, [key]: forPhoto(key, start as never, photo, i) } };
           }),
         })),
       );
@@ -749,7 +816,96 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
 
     selectItem: (selectedId) => {
       if (selectedId !== get().selectedId) perf.switchStarted();
-      set({ selectedId });
+      set({ selectedId, selectedIds: selectedId ? [selectedId] : [], anchorId: selectedId });
+    },
+
+    toggleSelect: (id) => {
+      const s = get();
+      const current = selectionOf(s).map((i) => i.id);
+      const next = toggleIn(s.items, current, s.selectedId, id);
+      if (next.shown !== s.selectedId) perf.switchStarted();
+      set({ selectedIds: next.ids, selectedId: next.shown, anchorId: id });
+    },
+
+    selectRange: (id) => {
+      const s = get();
+      const ids = rangeIds(s.items, s.anchorId ?? s.selectedId, id);
+      if (ids.length === 0) return;
+      if (id !== s.selectedId) perf.switchStarted();
+      set({ selectedIds: ids, selectedId: id });
+    },
+
+    selectAll: () => {
+      const s = get();
+      if (s.items.length === 0) return;
+      set({ selectedIds: s.items.map((i) => i.id), selectedId: s.selectedId ?? s.items[0].id });
+    },
+
+    clearSelection: () => {
+      const { selectedId } = get();
+      set({ selectedIds: selectedId ? [selectedId] : [], anchorId: selectedId });
+    },
+
+    removeItems: (ids) => {
+      const gone = get().items.filter((i) => ids.includes(i.id));
+      if (gone.length === 0) return;
+      if (gone.length === 1) return get().removeItem(gone[0].id);
+      cancelItems(gone);
+      const drop = new Set(gone.map((i) => i.id));
+      change(`Remove ${gone.length} photos`, null, () =>
+        set((state) => {
+          const first = state.items.findIndex((i) => drop.has(i.id));
+          const items = state.items.filter((i) => !drop.has(i.id));
+          const next = items[Math.min(first, items.length - 1)];
+          const selectedId = state.selectedId && !drop.has(state.selectedId) ? state.selectedId : (next?.id ?? null);
+          return { items, selectedId, selectedIds: selectedId ? [selectedId] : [], anchorId: selectedId };
+        }),
+      );
+      void replan();
+    },
+
+    resetPhotos: (ids) => {
+      const targets = get().items.filter((i) => ids.includes(i.id) && hasPhotoEdits(i));
+      if (targets.length === 0) return;
+      if (targets.length === 1) return get().resetPhoto(targets[0].id);
+      perf.editStarted();
+      const reset = new Set(targets.map((i) => i.id));
+      const { primary } = editTargets();
+      change("Reset", primary ? { ...primary, name: `${targets.length} photos` } : null, () =>
+        set((state) => ({ items: state.items.map((i) => (reset.has(i.id) ? resetOne(i) : i)) })),
+      );
+      void replan();
+    },
+
+    copyEdits: (id) => {
+      const s = get();
+      const item = s.items.find((i) => i.id === (id ?? s.selectedId));
+      if (!item) return;
+      const e = settingsFor(s.settings, item);
+      set({
+        copied: { fromId: item.id, fromName: item.name, size: item.inspection?.info, edits: { look: e.look, retouch: e.retouch, frame: e.frame } },
+      });
+      get().notify(`Copied the edits of ${item.name}. Select other photos and press Ctrl+Shift+V.`);
+    },
+
+    setPasteOpen: (pasteOpen) => set({ pasteOpen: pasteOpen && !!get().copied }),
+
+    pasteEdits: (kinds) => {
+      const { copied } = get();
+      if (!copied || kinds.length === 0) return;
+      const { sel, primary } = editTargets();
+      const targets = sel.filter((i) => i.id !== copied.fromId);
+      if (targets.length === 0) return;
+      perf.editStarted();
+      const ids = new Set(targets.map((i) => i.id));
+      const scope = targets.length === 1 ? targets[0] : primary ? { ...primary, name: `${targets.length} photos` } : null;
+      change("Paste edits", scope, () =>
+        set((state) => ({
+          items: state.items.map((i) => (ids.has(i.id) ? { ...i, own: { ...i.own, ...pastedEdits(copied, kinds, i.id) } } : i)),
+        })),
+      );
+      set({ pasteOpen: false });
+      void replan();
     },
 
     selectAdjacent: (delta) => {
@@ -783,15 +939,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       const item = get().items.find((i) => i.id === id);
       if (!item) return;
       perf.editStarted();
-      change("Reset", item, () =>
-        set((state) => ({
-          items: state.items.map((i) =>
-            i.id === id
-              ? { ...i, own: undefined, people: i.people?.some((p) => p.drawn || !p.on) ? i.people.filter((p) => !p.drawn).map((p) => ({ ...p, on: true })) : i.people }
-              : i,
-          ),
-        })),
-      );
+      change("Reset", item, () => set((state) => ({ items: state.items.map((i) => (i.id === id ? resetOne(i) : i)) })));
       void replan();
     },
 

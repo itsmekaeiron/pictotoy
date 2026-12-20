@@ -8,6 +8,7 @@ import { LOOKS, SEASONS } from "./looks";
 import { useSpring } from "./motion";
 import { entryTitle } from "./history";
 import { editsInView, hasOwn, hasPhotoEdits, isActive, isPending, isRunnable, useWorkspaceStore, type QueueItem } from "./store";
+import { selectionOf } from "./selection";
 import type { ConvertSettings, UpscaleSettings } from "./ipc";
 import { viewerControls } from "./viewer/controls";
 import { useInspectorTab } from "./inspector";
@@ -74,6 +75,17 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
       }
     }
     if (s.items.length > 0) add("Files", "clear", "Clear queue", s.clearQueue, { keywords: "remove all empty" });
+    const sel = selectionOf(s);
+    if (s.items.length > 1 && sel.length < s.items.length) add("Files", "select-all", "Select all photos", s.selectAll, { shortcut: `${mod}A`, keywords: "multiple several every" });
+    if (sel.length > 1) {
+      const ids = sel.map((i) => i.id);
+      add("Files", "remove-selected", `Remove the ${sel.length} selected photos`, () => s.removeItems(ids), { keywords: "delete multiple" });
+      add("Convert", "convert-selected", `Convert the ${sel.length} selected photos`, () => void s.retry(ids), { keywords: "start run save multiple" });
+      add("Edit", "reset-selected", `Reset the ${sel.length} selected photos`, () => s.resetPhotos(ids), { keywords: "revert original default undo edits multiple" });
+    }
+    if (selected) add("Edit", "copy-edits", `Copy the edits of ${selected.name}`, () => s.copyEdits(), { shortcut: `${mod}Shift+C`, keywords: "look retouch crop frame settings apply same" });
+    if (s.copied && sel.some((i) => i.id !== s.copied!.fromId))
+      add("Edit", "paste-edits", `Paste edits from ${s.copied.fromName}…`, () => s.setPasteOpen(true), { shortcut: `${mod}Shift+V`, keywords: "look retouch crop frame settings apply same" });
     const lastDone = s.past[s.past.length - 1];
     const lastUndone = s.future[s.future.length - 1];
     if (lastDone) add("Edit", "undo", `Undo ${entryTitle(lastDone)}`, s.undo, { shortcut: `${mod}Z`, keywords: "history back revert" });
