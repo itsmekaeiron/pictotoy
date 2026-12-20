@@ -76,7 +76,7 @@ To update, run the newer installer; it upgrades the app in place.
 
 | | |
 | --- | --- |
-| ![Skin retouch, comparing the original and the Soft style](docs/screenshots/retouch.png) | ![The Frame tab: a 1:1 shape with the rest filled by a blur of the photo](docs/screenshots/frame.png) |
+| ![Skin retouch, comparing the original and the Glass skin style, zoomed in](docs/screenshots/retouch.png) | ![The Frame tab: a 1:1 shape with the rest filled by a blur of the photo](docs/screenshots/frame.png) |
 | **Skin retouch** smooths and evens skin while keeping its texture. | **Frame** a photo to any shape, cropped or filled. |
 | ![More versions: a square and a 9:16 story saved with each photo](docs/screenshots/versions.png) | ![The start screen with goal cards](docs/screenshots/welcome.png) |
 | **More versions** from one convert. | **Start from a goal**, or keep every setting. |
