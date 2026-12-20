@@ -312,6 +312,11 @@ export const ipc = {
   /** The app's only network call; made only when the user allows it. */
   checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
   expandPaths: (paths: string[]) => invoke<string[]>("expand_paths", { paths }),
+  pathsExist: (paths: string[]) => invoke<boolean[]>("paths_exist", { paths }),
+  /** The last session (see session.ts), kept in the app data folder. */
+  loadSession: () => invoke<string | null>("load_session"),
+  saveSession: (json: string) => invoke<void>("save_session", { json }),
+  clearSession: () => invoke<void>("clear_session"),
   inspect: (path: string) => invoke<Inspection>("inspect", { path }),
   /** `edits` gives some files their own look and retouch. */
   plan: (paths: string[], settings: ConvertSettings, edits?: Record<string, PhotoEdits | null>) =>

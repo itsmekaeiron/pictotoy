@@ -10,9 +10,13 @@ import { useSpring } from "./motion";
 import { retouchLabel } from "./Retouch";
 import { EDIT_KINDS, selectionOf, type CopiedEdits, type EditKind } from "./selection";
 import { useWorkspaceStore } from "./store";
+import { readChoices, rememberChoices } from "./choices";
 
-/** The kinds chosen last time this session; until then, whatever the copied photo actually has. */
-let lastChoice: EditKind[] | null = null;
+/** The kinds chosen last time (remembered between runs); until then, whatever the copied photo has. */
+function lastChoice(): EditKind[] | null {
+  const kinds = readChoices().pasteKinds;
+  return Array.isArray(kinds) ? EDIT_KINDS.filter((k) => kinds.includes(k)) : null;
+}
 
 function describe(kind: EditKind, c: CopiedEdits) {
   const e = c.edits;
@@ -43,13 +47,13 @@ function PasteBody() {
   const snappy = useSpring("snappy");
   const copied = useWorkspaceStore((s) => s.copied)!;
   const targets = useWorkspaceStore.getState().items.length ? selectionOf(useWorkspaceStore.getState()).filter((i) => i.id !== copied.fromId) : [];
-  const [kinds, setKinds] = useState<EditKind[]>(() => lastChoice ?? EDIT_KINDS.filter((k) => has(k, copied)));
+  const [kinds, setKinds] = useState<EditKind[]>(() => lastChoice() ?? EDIT_KINDS.filter((k) => has(k, copied)));
   const toggle = (k: EditKind, on: boolean) => setKinds((ks) => (on ? EDIT_KINDS.filter((x) => x === k || ks.includes(x)) : ks.filter((x) => x !== k)));
   const where = targets.length === 1 ? targets[0].name : `${targets.length} photos`;
   const crops = kinds.includes("frame") && !!copied.edits.frame?.crop && targets.length > 0;
 
   const paste = () => {
-    lastChoice = kinds;
+    rememberChoices({ pasteKinds: kinds });
     useWorkspaceStore.getState().pasteEdits(kinds);
   };
 

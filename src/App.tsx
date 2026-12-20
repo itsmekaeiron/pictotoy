@@ -21,6 +21,8 @@ import {
   ImagePlus,
   Info,
   ListX,
+  PanelLeftClose,
+  PanelLeftOpen,
   Loader2,
   Palette,
   Pause,
@@ -60,13 +62,18 @@ import { FaceOverlay, RetouchPanel, retouchLabel } from "./Retouch";
 import { CropOverlay, FramePanel, commitCrop, cropLock, frameFaces, useCropSmallFix, viewFraming } from "./FramePanel";
 import { NO_FRAME, isIdentity, wantsFaces } from "./frame";
 import { CommandPalette, copyText, filePath, isRetryable, revealFile } from "./CommandPalette";
-import { springs, useSpring } from "./motion";
+import { WOBBLE_FROM, springs, useSpring } from "./motion";
 import { PerfOverlay } from "./PerfOverlay";
 import { BUILT_IN_PRESETS, matchPreset } from "./presets";
 import { entryTitle } from "./history";
 import { chosenSubjects, editsInView, hasOwn, hasPhotoEdits, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
-import { Hint, Titlebar, detectPlatform } from "./Titlebar";
+import { Hint, Titlebar, TotoyMark, detectPlatform } from "./Titlebar";
 import { PasteDialog } from "./PasteDialog";
+import { ShortcutsDialog, useShortcuts } from "./ShortcutsDialog";
+import { GoalCards, GoalSection, showMoreOptions, useGoal } from "./GoalPanel";
+import { useLayout } from "./layout";
+import { INSPECTOR_WIDTH } from "./choices";
+import type { CSSProperties } from "react";
 import { QUEUE_WINDOW_MIN, queueWindow, revealTop } from "./queueWindow";
 import { isSelected, selectionCount, selectionOf } from "./selection";
 import { viewerControls } from "./viewer/controls";
@@ -121,6 +128,8 @@ function App() {
   const init = useWorkspaceStore((s) => s.init);
   const addPaths = useWorkspaceStore((s) => s.addPaths);
   const [isDragOver, setIsDragOver] = useState(false);
+  const queueCollapsed = useLayout((s) => s.queueCollapsed);
+  const inspectorWidth = useLayout((s) => s.inspectorWidth);
 
   useEffect(() => (inDesktopApp ? init() : undefined), [init]);
 
@@ -172,6 +181,17 @@ function App() {
         return;
       }
       if (isTyping(event)) return;
+      if (event.key === "?" && !mod && !event.altKey) {
+        event.preventDefault();
+        useShortcuts.getState().setOpen(true);
+        return;
+      }
+      if (mod && key === "b" && !event.shiftKey) {
+        event.preventDefault();
+        const layout = useLayout.getState();
+        layout.set({ queueCollapsed: !layout.queueCollapsed });
+        return;
+      }
       const many = selectionCount(store) > 1;
       if (mod && key === "a" && !event.shiftKey) {
         event.preventDefault();
@@ -225,7 +245,11 @@ function App() {
       <main className="app-shell">
         <Titlebar platform={PLATFORM} />
         {inDesktopApp ? (
-          <section className="workspace" aria-label="Image conversion workspace">
+          <section
+            className={`workspace${queueCollapsed ? " is-queue-collapsed" : ""}`}
+            aria-label="Photo workspace"
+            style={{ "--width-inspector": `${inspectorWidth}px` } as CSSProperties}
+          >
             <Queue onBrowseFiles={browseFiles} onBrowseFolder={browseFolder} />
             <Canvas isDragOver={isDragOver} onBrowseFiles={browseFiles} />
             <Inspector />
@@ -237,6 +261,7 @@ function App() {
             />
             <AboutDialog />
             <PasteDialog />
+            <ShortcutsDialog mod={MOD} />
             <Toast />
             <PerfOverlay />
           </section>
@@ -249,6 +274,35 @@ function App() {
       </main>
     </Tooltip.Provider>
     </MotionConfig>
+  );
+}
+
+/** The last session, offered back: its photos with their crops, looks and retouching. */
+function RestorePrompt() {
+  const restore = useWorkspaceStore((s) => s.restore);
+  if (!restore) return null;
+  const n = restore.items.length;
+  const edited = restore.items.some((i) => i.own || i.people) || !!(restore.edits.look || restore.edits.retouch || restore.edits.frame);
+  const when = restore.savedAt ? new Date(restore.savedAt).toLocaleString(undefined, { weekday: "long", hour: "numeric", minute: "2-digit" }) : null;
+  return (
+    <section className="restore-prompt" aria-labelledby="restore-title" role="region">
+      <div>
+        <h3 id="restore-title">Pick up where you left off?</h3>
+        <p>
+          {n} {n === 1 ? "photo" : "photos"}
+          {when ? ` from ${when}` : ""}
+          {edited ? ", with their crops, looks and retouching." : "."}
+        </p>
+      </div>
+      <div className="restore-actions">
+        <button className="convert-button" type="button" onClick={() => void useWorkspaceStore.getState().restoreSession()} autoFocus>
+          Restore
+        </button>
+        <button className="subtle-button" type="button" onClick={() => useWorkspaceStore.getState().startFresh()}>
+          Start fresh
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -604,6 +658,8 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
   const beginReorder = useWorkspaceStore((s) => s.beginReorder);
   const clearQueue = useWorkspaceStore((s) => s.clearQueue);
   const selectedId = useWorkspaceStore((s) => s.selectedId);
+  const collapsed = useLayout((s) => s.queueCollapsed);
+  const setLayout = useLayout((s) => s.set);
   const { scrollRef, range, padTop, padBottom, reveal } = useQueueWindow(items.length);
   const shown = range ? items.slice(range[0], range[1]) : items;
   const offset = range ? range[0] : 0;
@@ -614,23 +670,54 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId]);
 
+  if (collapsed)
+    return (
+      <nav className="queue-panel queue-rail" aria-label="Photos (list hidden)">
+        <Hint label={`Show the photo list (${MOD}B)`}>
+          <button className="icon-button" type="button" aria-label="Show the photo list" aria-expanded={false} onClick={() => setLayout({ queueCollapsed: false })}>
+            <PanelLeftOpen size={16} aria-hidden="true" />
+          </button>
+        </Hint>
+        {items.length > 0 && (
+          <span className="count-badge" aria-label={`${items.length} ${items.length === 1 ? "photo" : "photos"}`}>
+            {items.length}
+          </span>
+        )}
+        <Hint label={`Add photos (${MOD}O)`}>
+          <button className="rail-button" type="button" onClick={onBrowseFiles} aria-label="Add photos">
+            <ImagePlus size={16} aria-hidden="true" />
+          </button>
+        </Hint>
+        <Hint label={`Add folder (${MOD}Shift+O)`}>
+          <button className="rail-button" type="button" onClick={onBrowseFolder} aria-label="Add folder">
+            <FolderPlus size={16} aria-hidden="true" />
+          </button>
+        </Hint>
+      </nav>
+    );
+
   return (
-    <aside className="queue-panel" aria-label="File queue">
+    <aside className="queue-panel" aria-label="Photo list">
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">QUEUE</p>
+          <p className="eyebrow">TO CONVERT</p>
           <h1>
-            Files <span className="count-badge">{items.length}</span>
+            Photos <span className="count-badge">{items.length}</span>
           </h1>
         </div>
         <div className="heading-actions">
-          <Hint label={`Clear queue (${MOD}Z to undo)`}>
+          <Hint label={`Hide the photo list (${MOD}B)`}>
+            <button className="icon-button" type="button" onClick={() => setLayout({ queueCollapsed: true })} aria-label="Hide the photo list" aria-expanded>
+              <PanelLeftClose size={16} aria-hidden="true" />
+            </button>
+          </Hint>
+          <Hint label={`Clear the list (${MOD}Z to undo)`}>
             <button
               className="icon-button"
               type="button"
               onClick={clearQueue}
               disabled={items.length === 0}
-              aria-label="Clear queue"
+              aria-label="Clear the list"
             >
               <ListX size={16} aria-hidden="true" />
             </button>
@@ -640,8 +727,8 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
               <FolderPlus size={16} aria-hidden="true" />
             </button>
           </Hint>
-          <Hint label={`Add images (${MOD}O)`}>
-            <button className="icon-button" type="button" onClick={onBrowseFiles} aria-label="Add images">
+          <Hint label={`Add photos (${MOD}O)`}>
+            <button className="icon-button" type="button" onClick={onBrowseFiles} aria-label="Add photos">
               <ImagePlus size={16} aria-hidden="true" />
             </button>
           </Hint>
@@ -656,11 +743,11 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
             <div className="empty-icon">
               <FileImage size={18} aria-hidden="true" />
             </div>
-            <p className="empty-title">No images yet</p>
-            <p className="empty-copy">Add images or a whole folder. Subfolders are included.</p>
+            <p className="empty-title">No photos yet</p>
+            <p className="empty-copy">Add photos or a whole folder. Folders inside it are included.</p>
             <button className="text-button" type="button" onClick={onBrowseFiles}>
               <FolderOpen size={15} aria-hidden="true" />
-              Browse files
+              Choose photos
             </button>
             <button className="text-button" type="button" onClick={() => void useWorkspaceStore.getState().paste()}>
               <ClipboardPaste size={15} aria-hidden="true" />
@@ -674,7 +761,7 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
             onReorder={reorder}
             className="queue-list"
             style={range ? { paddingTop: padTop, paddingBottom: padBottom } : undefined}
-            aria-label="Queued images. Drag or press Alt+Arrow keys to reorder."
+            aria-label="Photos to convert. Drag or press Alt+Arrow keys to reorder."
           >
             {range ? (
               shown.map((item, index) => <QueueRow key={item.id} item={item} index={offset + index} onDragStart={beginReorder} still />)
@@ -692,7 +779,7 @@ function Queue({ onBrowseFiles, onBrowseFolder }: { onBrowseFiles: () => void; o
       <div className="queue-footer">
         <button className="subtle-button" type="button" onClick={onBrowseFiles}>
           <ImagePlus size={15} aria-hidden="true" />
-          Add images
+          Add photos
         </button>
         <span className="queue-footnote">or drop them anywhere</span>
       </div>
@@ -1227,22 +1314,41 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
             </AnimatePresence>
           </Viewer>
         ) : (
-          <div className="canvas-empty">
+          <div className="canvas-empty canvas-welcome">
+            <RestorePrompt />
             <motion.div
-              className="canvas-empty-mark"
+              className="totoy-hero"
               animate={isDragOver && !reduced ? { scale: 1.06 } : { scale: 1 }}
               transition={snappy}
             >
-              <ImagePlus size={24} aria-hidden="true" />
+              <span className="totoy-rock" role="img" aria-label="Pictotoy's Totoy, grinning">
+                <TotoyMark size={88} />
+              </span>
             </motion.div>
-            <h2>{isDragOver ? "Drop to add" : "Drop images or folders here"}</h2>
-            <p>Photos, camera raws, PDFs, SVGs, PSDs, icons and more. Nothing leaves this computer.</p>
-            <button className="browse-button" type="button" onClick={onBrowseFiles}>
-              <FolderOpen size={16} aria-hidden="true" />
-              Browse images
-            </button>
+            <h2>{isDragOver ? "Drop to add" : "Drop photos here"}</h2>
+            <p>Photos, iPhone pictures, camera raws, PDFs and more. Nothing leaves this computer.</p>
+            <div className="empty-actions">
+              <button className="browse-button" type="button" onClick={onBrowseFiles}>
+                <FolderOpen size={16} aria-hidden="true" />
+                Choose photos
+              </button>
+              <button className="text-button" type="button" onClick={() => void useWorkspaceStore.getState().paste()}>
+                <ClipboardPaste size={15} aria-hidden="true" />
+                Paste ({MOD}V)
+              </button>
+            </div>
+            <section className="welcome-goals" aria-labelledby="welcome-goals-heading">
+              <div className="welcome-goals-heading">
+                <h3 id="welcome-goals-heading">What are you making?</h3>
+                <span className="field-hint">Optional. Pick now or after you add photos.</span>
+                <button className="link-button" type="button" onClick={showMoreOptions}>
+                  More options
+                </button>
+              </div>
+              <GoalCards big labelledBy="welcome-goals-heading" />
+            </section>
             <p className="empty-keys">
-              <kbd>{MOD}V</kbd> pastes a screenshot or copied files · <kbd>{MOD}K</kbd> shows every command
+              <kbd>?</kbd> shows the keyboard shortcuts · <kbd>{MOD}K</kbd> shows every command
             </p>
           </div>
         )}
@@ -1453,10 +1559,12 @@ function Inspector() {
   const retry = useWorkspaceStore((s) => s.retry);
   const tab = useInspectorTab((s) => s.tab);
   const setTab = useInspectorTab((s) => s.setTab);
+  const moreOptions = useLayout((s) => s.moreOptions);
   const selectedIssues = selected ? selected.warnings.filter((w) => w.severity !== "info").length + (selected.status === "failed" ? 1 : 0) : 0;
 
   return (
     <aside className="inspector-panel" aria-label="Settings">
+      <InspectorResizer />
       <InspectorTabs frameOn={!isIdentity(inView.frame)} lookOn={inView.look !== null} retouchOn={inView.retouch !== null} issues={selectedIssues} />
 
       <div
@@ -1468,6 +1576,9 @@ function Inspector() {
       >
         {tab === "convert" && (
           <>
+            <GoalSection />
+
+            <div id="more-options" className="more-options" hidden={!moreOptions}>
             <PresetSection />
 
             <section className="setting-section">
@@ -1561,6 +1672,8 @@ function Inspector() {
               />
               <p className="field-hint">The color profile is always kept so colors stay accurate.</p>
             </section>
+
+            </div>
 
             <section className="setting-section">
               <p className="field-label">Save to</p>
@@ -1698,8 +1811,8 @@ function Inspector() {
           <p className="footer-note">
             <AlertTriangle size={14} aria-hidden="true" />
             {blocked.length > 0
-              ? `${blocked.length} ${blocked.length === 1 ? "image needs" : "images need"} a different format and will be skipped.`
-              : "Some images will lose detail. Select one to see what changes."}
+              ? `${blocked.length} ${blocked.length === 1 ? "photo needs" : "photos need"} a different format and will be skipped.`
+              : "Some photos will lose detail. Select one to see what changes."}
             {selected && tab !== "details" && (
               <button type="button" className="text-button footer-link" onClick={() => setTab("details")}>
                 Review
@@ -1713,6 +1826,44 @@ function Inspector() {
   );
 }
 
+/** The inspector's left edge: drag it (or use the arrow keys) to make the panel wider or narrower. */
+function InspectorResizer() {
+  const width = useLayout((s) => s.inspectorWidth);
+  const setLayout = useLayout((s) => s.set);
+  const start = useRef<{ x: number; width: number } | null>(null);
+  return (
+    <div
+      className="inspector-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Settings panel width"
+      aria-valuenow={width}
+      aria-valuemin={INSPECTOR_WIDTH.min}
+      aria-valuemax={INSPECTOR_WIDTH.max}
+      tabIndex={0}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        start.current = { x: e.clientX, width };
+      }}
+      onPointerMove={(e) => {
+        if (start.current) setLayout({ inspectorWidth: start.current.width + start.current.x - e.clientX });
+      }}
+      onPointerUp={() => (start.current = null)}
+      onPointerCancel={() => (start.current = null)}
+      onDoubleClick={() => setLayout({ inspectorWidth: INSPECTOR_WIDTH.initial })}
+      onKeyDown={(e) => {
+        const step = e.shiftKey ? 48 : 16;
+        if (e.key === "ArrowLeft") setLayout({ inspectorWidth: width + step });
+        else if (e.key === "ArrowRight") setLayout({ inspectorWidth: width - step });
+        else if (e.key === "Home") setLayout({ inspectorWidth: INSPECTOR_WIDTH.max });
+        else if (e.key === "End") setLayout({ inspectorWidth: INSPECTOR_WIDTH.min });
+        else return;
+        e.preventDefault();
+      }}
+    />
+  );
+}
+
 function RunFooter({ formatName }: { formatName: string }) {
   const items = useWorkspaceStore((s) => s.items);
   const paused = useWorkspaceStore((s) => s.paused);
@@ -1721,6 +1872,8 @@ function RunFooter({ formatName }: { formatName: string }) {
   const pause = useWorkspaceStore((s) => s.pause);
   const resume = useWorkspaceStore((s) => s.resume);
   const cancelAll = useWorkspaceStore((s) => s.cancelAll);
+  const finished = useWorkspaceStore((s) => s.finished);
+  const goal = useGoal();
   const snappy = useSpring("snappy");
 
   const run = items.filter((i) => i.inRun);
@@ -1805,7 +1958,10 @@ function RunFooter({ formatName }: { formatName: string }) {
         >
           {summary.length > 0 && (
             <div className="run-row">
-              <span className="run-label">{summary.join(" · ")}</span>
+              {finished && count("failed") === 0 && <DoneMoment key={finished.at} at={finished.at} ms={finished.ms} />}
+              <span className="run-label" role="status">
+                {summary.join(" · ")}
+              </span>
               {retryable.length > 0 && (
                 <button className="text-button" type="button" onClick={() => void retry(retryable.map((i) => i.id))}>
                   <RotateCcw size={14} aria-hidden="true" />
@@ -1822,7 +1978,9 @@ function RunFooter({ formatName }: { formatName: string }) {
           >
             <ArrowDownToLine size={16} aria-hidden="true" />
             {pending.length > 0
-              ? `Convert ${pending.length} ${pending.length === 1 ? "image" : "images"} to ${formatName}`
+              ? goal
+                ? goal.action(pending.length === 1 ? "1 photo" : `${pending.length} photos`)
+                : `Convert ${pending.length} ${pending.length === 1 ? "photo" : "photos"} to ${formatName}`
               : again.length > 0
                 ? `Convert all ${again.length} again to ${formatName}`
                 : `Convert to ${formatName}`}
@@ -1830,6 +1988,25 @@ function RunFooter({ formatName }: { formatName: string }) {
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+/** Runs longer than this end with the Totoy's wobble. */
+const WOBBLE_AFTER_MS = 3000;
+
+/**
+ * The Totoy's second moment: one wobble when a long batch finishes without failures. Never on
+ * errors, never looping; the summary next to it says the same in words.
+ */
+function DoneMoment({ at, ms }: { at: number; ms: number }) {
+  const wobble = useSpring("wobble");
+  // Only right as the run ends: not when the footer is drawn again later.
+  const [fresh] = useState(() => Date.now() - at < 2000 && ms > WOBBLE_AFTER_MS);
+  if (!fresh) return null;
+  return (
+    <motion.span className="done-totoy" aria-hidden="true" initial={{ rotate: WOBBLE_FROM }} animate={{ rotate: 0 }} transition={wobble}>
+      <TotoyMark size={20} />
+    </motion.span>
   );
 }
 

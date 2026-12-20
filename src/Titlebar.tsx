@@ -1,9 +1,10 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { Command, Copy, Info, Minus, ShieldCheck, Square, X } from "lucide-react";
+import { Command, Copy, Info, Keyboard, Minus, ShieldCheck, Square, X } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
 import { useWorkspaceStore } from "./store";
+import { useShortcuts } from "./ShortcutsDialog";
 
 export type Platform = "macos" | "windows" | "linux";
 
@@ -50,6 +51,17 @@ export function Titlebar({ platform }: { platform: Platform }) {
           <ShieldCheck size={14} aria-hidden="true" />
           Offline
         </span>
+        <Hint label="Keyboard shortcuts (?)">
+          <button
+            className="icon-button"
+            type="button"
+            aria-label="Keyboard shortcuts"
+            aria-keyshortcuts="Shift+?"
+            onClick={() => useShortcuts.getState().setOpen(true)}
+          >
+            <Keyboard size={16} aria-hidden="true" />
+          </button>
+        </Hint>
         <Hint label="About Pictotoy, updates and licenses">
           <button
             className="icon-button"

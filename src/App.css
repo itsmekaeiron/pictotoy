@@ -2847,3 +2847,390 @@ kbd {
   color: var(--semantic-error);
   font-weight: var(--weight-strong);
 }
+
+/* ---- P5: layout, goal cards, the Totoy's moments, restore, shortcuts ---- */
+
+.workspace.is-queue-collapsed {
+  grid-template-columns: var(--width-rail) minmax(var(--width-canvas-min), 1fr) var(--width-inspector);
+}
+
+.queue-rail {
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+}
+
+.rail-button {
+  display: grid;
+  width: var(--size-button);
+  height: var(--size-button);
+  place-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-large);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.rail-button:hover {
+  background: var(--surface-hover);
+}
+
+.inspector-panel {
+  position: relative;
+}
+
+/* The inspector's resize edge: a wide hit area over a hairline. */
+.inspector-resizer {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--space-1) * -1);
+  width: var(--space-2);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.inspector-resizer:hover,
+.inspector-resizer:focus-visible {
+  background: linear-gradient(to right, transparent calc(50% - 1px), var(--border-accent) calc(50% - 1px), var(--border-accent) calc(50% + 1px), transparent calc(50% + 1px));
+  outline: none;
+}
+
+.inspector-resizer:focus-visible {
+  background: linear-gradient(to right, transparent calc(50% - 1px), var(--focus-ring) calc(50% - 1px), var(--focus-ring) calc(50% + 1px), transparent calc(50% + 1px));
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-strong);
+  cursor: pointer;
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+}
+
+.link-button:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
+}
+
+/* Goal cards */
+.goal-heading,
+.goal-current {
+  margin: 0 0 var(--space-3);
+  color: var(--text-primary);
+  font-size: var(--type-heading);
+  font-weight: var(--weight-strong);
+}
+
+.goal-current {
+  margin: 0;
+  font-size: var(--type-body);
+  font-weight: var(--weight-regular);
+}
+
+.goal-current strong {
+  font-weight: var(--weight-strong);
+}
+
+.goal-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.goal-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.goal-card {
+  position: relative;
+  display: flex;
+  min-height: 64px;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-half);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-large);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.goal-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+/* The strong accent: the brand orange is under 3:1 on Paper. */
+.goal-card.is-active {
+  border-color: var(--accent-strong);
+  box-shadow: inset 0 0 0 1px var(--accent-strong);
+  background: var(--surface-selected);
+}
+
+.goal-card[aria-disabled="true"] {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+
+.goal-title {
+  font-size: var(--type-body);
+  font-weight: var(--weight-strong);
+}
+
+.goal-line {
+  color: var(--text-secondary);
+  font-size: var(--type-small);
+}
+
+.goal-tooth {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  width: var(--size-tooth);
+  height: var(--size-tooth);
+}
+
+.goal-card.is-active .goal-tooth {
+  background: var(--accent);
+}
+
+.goal-cards.is-big {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+@container welcome-goals (min-width: 840px) {
+  .goal-cards.is-big {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.goal-cards.is-big .goal-card {
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border-radius: var(--radius-tile);
+  padding-left: var(--space-4);
+}
+
+.goal-icon {
+  color: var(--accent-strong);
+}
+
+.goal-summary {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-large);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: var(--type-small);
+  line-height: 1.5;
+}
+
+.more-toggle {
+  display: flex;
+  width: 100%;
+  height: var(--size-input);
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-strong);
+  cursor: pointer;
+  font-size: var(--type-small);
+  font-weight: var(--weight-medium);
+}
+
+.more-toggle:hover {
+  color: var(--accent-hover);
+}
+
+.more-toggle svg {
+  transition: transform 160ms ease;
+}
+
+.more-toggle svg.is-open {
+  transform: rotate(180deg);
+}
+
+/* The empty state: the Totoy, the drop zone and the goals, big. */
+.canvas-welcome {
+  max-width: min(880px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.canvas-welcome > p {
+  max-width: var(--width-empty-copy);
+}
+
+.totoy-hero {
+  display: grid;
+  place-items: center;
+}
+
+.totoy-rock {
+  display: inline-flex;
+  transform-origin: 50% 70%;
+  animation: totoy-rock 1.6s cubic-bezier(0.3, 1.5, 0.5, 1) both;
+}
+
+@keyframes totoy-rock {
+  from {
+    transform: rotate(-8deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+.welcome-goals {
+  width: 100%;
+  container: welcome-goals / inline-size;
+  margin-top: var(--space-6);
+  text-align: left;
+}
+
+.welcome-goals-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.welcome-goals-heading h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--type-heading);
+  font-weight: var(--weight-strong);
+}
+
+.welcome-goals-heading .link-button {
+  margin-left: auto;
+}
+
+.done-totoy {
+  display: inline-flex;
+  flex: none;
+  transform-origin: 50% 70%;
+}
+
+/* Restore the last session */
+.restore-prompt {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-6);
+  padding: var(--space-4);
+  border: 1px solid var(--border-accent);
+  border-radius: var(--radius-large);
+  background: var(--surface-panel);
+  text-align: left;
+}
+
+.restore-prompt > div:first-child {
+  flex: 1 1 240px;
+}
+
+.restore-prompt h3 {
+  margin: 0 0 var(--space-1);
+  color: var(--text-primary);
+  font-size: var(--type-heading);
+  font-weight: var(--weight-strong);
+}
+
+.restore-prompt p {
+  margin: 0;
+}
+
+.restore-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.restore-actions .convert-button {
+  width: auto;
+  padding: 0 var(--space-5);
+}
+
+/* The "?" overlay */
+.shortcuts-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4) var(--space-6);
+}
+
+.shortcuts-title {
+  margin: 0 0 var(--space-2);
+  color: var(--text-primary);
+  font-size: var(--type-small);
+  font-weight: var(--weight-strong);
+}
+
+.shortcuts-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+}
+
+.shortcuts-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.shortcuts-row dt {
+  white-space: nowrap;
+}
+
+.shortcuts-row dd {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-small);
+}
+
+.shortcuts-or {
+  color: var(--text-tertiary);
+  font-size: var(--type-micro);
+}
+
+@media (max-width: 1050px) {
+  .workspace.is-queue-collapsed {
+    grid-template-columns: var(--width-rail) minmax(var(--width-canvas-min), 1fr) var(--width-inspector-compact);
+  }
+}
+
+@media (max-width: 820px) {
+  .workspace.is-queue-collapsed {
+    grid-template-columns: var(--width-rail) minmax(var(--width-canvas-min), 1fr);
+  }
+
+  .shortcuts-body {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .totoy-rock {
+    animation: none;
+  }
+
+  .more-toggle svg {
+    transition: none;
+  }
+}

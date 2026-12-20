@@ -13,6 +13,10 @@ import type { ConvertSettings, UpscaleSettings } from "./ipc";
 import { viewerControls } from "./viewer/controls";
 import { useInspectorTab } from "./inspector";
 import { RETOUCH_STYLES } from "./Retouch";
+import { useShortcuts } from "./ShortcutsDialog";
+import { useLayout } from "./layout";
+import { INSPECTOR_WIDTH } from "./choices";
+import { GOALS } from "./goals";
 
 export type Command = {
   id: string;
@@ -207,6 +211,20 @@ function useCommands({ browseFiles, browseFolder, chooseOutputFolder, mod }: Act
     for (const edge of [1080, 2048, 3840])
       if (settings.maxEdge !== edge)
         add("Settings", `size-${edge}`, `Limit size to ${edge} px`, () => set({ maxEdge: edge }), { keywords: "resize shrink downscale long edge" });
+    add("Help", "shortcuts", "Keyboard shortcuts", () => useShortcuts.getState().setOpen(true), { keywords: "keys hotkeys help ?", shortcut: "?" });
+    {
+      const layout = useLayout.getState();
+      add("View", "queue-toggle", layout.queueCollapsed ? "Show the photo list" : "Hide the photo list", () => layout.set({ queueCollapsed: !layout.queueCollapsed }), {
+        keywords: "queue sidebar panel collapse",
+        shortcut: `${mod}B`,
+      });
+      add("View", "inspector-width", "Reset the settings panel width", () => layout.set({ inspectorWidth: INSPECTOR_WIDTH.initial }), { keywords: "inspector size narrow wide" });
+    }
+    for (const goal of GOALS)
+      add("Goal", `goal-${goal.id}`, `Goal: ${goal.title}`, () => {
+        s.pickGoal(goal.id);
+        useLayout.getState().set({ goalPicked: true });
+      }, { keywords: `preset making ${goal.line}` });
     add("Help", "about", "About Pictotoy", () => s.setAboutOpen(true), { keywords: "version info" });
     add("Help", "licenses", "Third-party licenses", () => s.setAboutOpen(true), { keywords: "open source notices credits legal" });
     add("Help", "update", "Check for updates", () => void s.checkForUpdate(), { keywords: "new version upgrade" });

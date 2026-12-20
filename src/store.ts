@@ -23,6 +23,9 @@ import {
 } from "./ipc";
 import { changed, entryTitle, record, replay, type Entry, type Snap } from "./history";
 import { deleteCustomPreset, loadCustomPresets, saveCustomPreset, type Preset } from "./presets";
+import { applyGoal, GOALS, type GoalId } from "./goals";
+import { outputChoice, readChoices, rememberChoices, withRemembered } from "./choices";
+import { parseSession, reapplyPeople, sessionOf, type SavedPerson, type Session } from "./session";
 import { frameFor, pastedEdits, rangeIds, selectionOf, toggleIn, type CopiedEdits, type EditKind } from "./selection";
 
 export type ItemStatus =
@@ -62,6 +65,8 @@ export type QueueItem = {
   detecting?: boolean;
   /** This photo's own look, retouch and/or frame, in place of the defaults (a key that's absent follows them). */
   own?: OwnEdits;
+  /** Choices about this photo's people from the last session, put back once its faces are found again. */
+  peopleHint?: SavedPerson[];
 };
 
 export type OwnEdits = { look?: LookSettings | null; retouch?: RetouchSettings | null; frame?: FrameSettings | null };
@@ -97,7 +102,7 @@ export type Person = { subject: Subject; on: boolean; /** Drawn by the user rath
 
 /** Whether a photo has anything "Reset this photo" would undo: its own edits, or people chosen by hand. */
 export const hasPhotoEdits = (item: QueueItem | null | undefined) =>
-  !!item && (!!item.own || !!item.people?.some((p) => p.drawn || !p.on));
+  !!item && (!!item.own || !!item.peopleHint || !!item.people?.some((p) => p.drawn || !p.on));
 
 /** The people to retouch in an item, or null when its faces aren't known yet (they're then detected). */
 export function chosenSubjects(item: QueueItem): Subject[] | null {
@@ -109,6 +114,15 @@ export function runKey(settings: ConvertSettings, item: QueueItem) {
   const subjects = settings.retouch ? chosenSubjects(item) : null;
   return JSON.stringify(subjects ? { ...settings, subjects } : settings);
 }
+
+type AddOptions = {
+  /** The history label (default "Add …"). */
+  label?: string;
+  /** The paths are queue entries already (a session): kept in order, not expanded. */
+  exact?: boolean;
+  /** More fields for the new item at `path` (its own edits, say). */
+  extra?: (path: string) => Partial<QueueItem>;
+};
 
 type WorkspaceStore = {
   formats: FormatEntry[];
@@ -137,6 +151,14 @@ type WorkspaceStore = {
   compare: boolean;
   paletteOpen: boolean;
   customPresets: Preset[];
+  /** The last session, offered back until the user restores it or starts fresh. */
+  restore: Session | null;
+  /** Bring back the last session's photos and edits. */
+  restoreSession: () => Promise<void>;
+  /** Forget the last session. */
+  startFresh: () => void;
+  /** The last run's photos all finished: when, and how long it took (for the Totoy's wobble). */
+  finished: { at: number; ms: number; count: number } | null;
   /** A short message for the status toast. */
   notice: { id: number; message: string; action?: { label: string; run: () => void } } | null;
   aboutOpen: boolean;
@@ -152,11 +174,13 @@ type WorkspaceStore = {
   /** Replace all settings at once (presets). */
   applySettings: (settings: ConvertSettings) => void;
   savePreset: (name: string) => string;
+  /** Pick a goal card: its output settings; the edits stay. */
+  pickGoal: (id: GoalId) => void;
   deletePreset: (id: string) => void;
   /** Queue what the clipboard holds: copied files, or a copied picture. */
   paste: () => Promise<void>;
   init: () => () => void;
-  addPaths: (paths: string[]) => Promise<void>;
+  addPaths: (paths: string[], options?: AddOptions) => Promise<void>;
   removeItem: (id: string) => void;
   clearQueue: () => void;
   /** Select one photo (a plain click). */
@@ -237,6 +261,8 @@ export const isRunnable = (item: QueueItem) =>
 export const isPending = (item: QueueItem) => isRunnable(item) && item.status !== "done" && item.status !== "skipped";
 
 const THUMB_EDGE = 96;
+/** How long the session waits for changes to settle before it is saved. */
+const SESSION_SAVE_DELAY_MS = 1000;
 const UPDATE_INTERVAL = 24 * 60 * 60 * 1000;
 const UPDATE_KEY = "pictotoy.updates.v1";
 
@@ -411,10 +437,12 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     }));
   };
 
+  let runStarted = 0;
   const startRun = async (targets: QueueItem[]) => {
     if (targets.length === 0) return;
     const ids = new Set(targets.map((t) => t.id));
     const fresh = get().batchIds.length === 0;
+    if (fresh) runStarted = Date.now();
     const settingsNow = get().settings;
     set((state) => ({
       items: state.items.map((item) =>
@@ -434,6 +462,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
             : item,
       ),
     }));
+    // Photos whose people choices came from the last session: find their faces first, so the
+    // people left out stay left out.
+    const settingsBefore = get().settings;
+    const hinted = get().items.filter((i) => ids.has(i.id) && i.peopleHint && !i.people && settingsFor(settingsBefore, i).retouch);
+    await Promise.all(hinted.map((i) => get().detectFaces(i.id)));
     const { settings, output, paused } = get();
     try {
       // The people chosen in each photo; photos never looked at get their faces detected.
@@ -471,6 +504,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
   const resetOne = (i: QueueItem): QueueItem => ({
     ...i,
     own: undefined,
+    peopleHint: undefined,
     people: i.people?.some((p) => p.drawn || !p.on) ? i.people.filter((p) => !p.drawn).map((p) => ({ ...p, on: true })) : i.people,
   });
   const cancelItems = (items: QueueItem[]) => {
@@ -483,6 +517,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     for (const [batchId, paths] of byBatch) void ipc.cancelBatch(batchId, paths);
   };
 
+  const remembered = readChoices();
   return {
     formats: [],
     items: [],
@@ -492,21 +527,28 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     copied: null,
     pasteOpen: false,
     settings: {
-      format: "png",
-      lossless: true,
-      quality: 100,
-      keepMetadata: true,
-      stripGps: true,
-      background: [255, 255, 255],
-      verify: true,
+      ...withRemembered(
+        {
+          format: "png",
+          lossless: true,
+          quality: 100,
+          keepMetadata: true,
+          stripGps: true,
+          background: [255, 255, 255],
+          verify: true,
+          upscale: null,
+          maxEdge: null,
+        } as ReturnType<typeof outputChoice>,
+        remembered.settings,
+      ),
       retouch: null,
       look: null,
-      upscale: null,
-      maxEdge: null,
       frame: null,
     },
     upscaler: null,
-    output: { dir: null, template: "{name}", conflict: "rename" },
+    output: withRemembered<OutputSettings>({ dir: null, template: "{name}", conflict: "rename" }, remembered.output),
+    restore: null,
+    finished: null,
     batchIds: [],
     paused: false,
     past: [],
@@ -566,6 +608,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       void replan();
     },
 
+    pickGoal: (id) => {
+      const goal = GOALS.find((g) => g.id === id);
+      const next = goal && applyGoal(goal, get().settings, get().formats);
+      if (!goal || !next) return;
+      change(`Goal: ${goal.title}`, null, () => set({ settings: next }));
+      void replan();
+    },
+
     savePreset: (name) => {
       const { presets, id } = saveCustomPreset(name, get().settings);
       set({ customPresets: presets });
@@ -588,7 +638,72 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     },
 
     init: () => {
-      void ipc.listFormats().then((formats) => set({ formats }));
+      void ipc.listFormats().then((formats) => {
+        set({ formats });
+        // A remembered format this build can't write goes back to the default.
+        if (!formats.some((f) => f.id === get().settings.format && f.write)) {
+          const png = formats.find((f) => f.id === "png");
+          if (png) set((state) => ({ settings: { ...state.settings, format: "png", lossless: png.defaultLossless, quality: png.defaultQuality } }));
+        }
+      });
+      // Offer the last session back; nothing is saved over it until the user decides.
+      let saving = false;
+      let saveAgain = false;
+      let saveTimer: ReturnType<typeof setTimeout> | undefined;
+      let decided = false;
+      const save = async () => {
+        if (saving) {
+          saveAgain = true;
+          return;
+        }
+        saving = true;
+        try {
+          const s = get();
+          if (s.items.length === 0) await ipc.clearSession();
+          else await ipc.saveSession(JSON.stringify(sessionOf(s)));
+        } catch {
+          // Not saved this time; the next change tries again.
+        } finally {
+          saving = false;
+          if (saveAgain) {
+            saveAgain = false;
+            void save();
+          }
+        }
+      };
+      const scheduleSave = () => {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => void save(), SESSION_SAVE_DELAY_MS);
+      };
+      void ipc
+        .loadSession()
+        .then((json) => {
+          const session = parseSession(json);
+          if (session && get().items.length === 0) set({ restore: session });
+          else decided = true;
+        })
+        .catch(() => {
+          decided = true;
+        });
+      const unsubscribe = useWorkspaceStore.subscribe((state, prev) => {
+        if (state.settings !== prev.settings) rememberChoices({ settings: outputChoice(state.settings) });
+        if (state.output !== prev.output) rememberChoices({ output: state.output });
+        if (prev.restore && !state.restore) decided = true;
+        // Photos added instead of restoring: they are the session now.
+        if (state.restore && state.items.length > 0 && prev.items.length === 0) {
+          useWorkspaceStore.setState({ restore: null });
+          return;
+        }
+        if (decided && (state.items !== prev.items || state.settings !== prev.settings || state.selectedId !== prev.selectedId)) scheduleSave();
+      });
+      // Closing the window: save what's pending now.
+      const flushSave = () => {
+        if (!decided || !saveTimer) return;
+        clearTimeout(saveTimer);
+        saveTimer = undefined;
+        void save();
+      };
+      window.addEventListener("beforeunload", flushSave);
       // Only with the user's consent, and at most once a day.
       const { auto, checkedAt } = readUpdatePrefs();
       if (auto && Date.now() - (checkedAt ?? 0) > UPDATE_INTERVAL) void get().checkForUpdate(true);
@@ -608,21 +723,33 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
           }
           set((state) => {
             const batchIds = state.batchIds.filter((id) => id !== summary.batchId);
-            return { batchIds, paused: batchIds.length === 0 ? false : state.paused };
+            const over = batchIds.length === 0 && state.batchIds.length > 0;
+            const count = over ? state.items.filter((i) => i.inRun && i.status === "done").length : 0;
+            return {
+              batchIds,
+              paused: batchIds.length === 0 ? false : state.paused,
+              finished: over && count > 0 ? { at: Date.now(), ms: Date.now() - runStarted, count } : state.finished,
+            };
           });
         }),
       ];
-      return () => subscriptions.forEach((s) => void s.then((unlisten) => unlisten()));
+      return () => {
+        subscriptions.forEach((s) => void s.then((unlisten) => unlisten()));
+        unsubscribe();
+        window.removeEventListener("beforeunload", flushSave);
+        clearTimeout(saveTimer);
+      };
     },
 
-    addPaths: async (paths) => {
-      const expanded = await ipc.expandPaths(paths);
+    addPaths: async (paths, options = {}) => {
+      const expanded = options.exact ? paths : await ipc.expandPaths(paths);
       const known = new Set(get().items.map((item) => item.path));
       const additions: QueueItem[] = expanded
         .filter((path) => !known.has(path))
-        .map((path) => ({ id: crypto.randomUUID(), path, name: basename(path), status: "inspecting", warnings: [] }));
+        .map((path) => ({ id: crypto.randomUUID(), path, name: basename(path), status: "inspecting", warnings: [], ...options.extra?.(path) }));
       if (additions.length === 0) return;
-      change(additions.length === 1 ? "Add" : `Add ${additions.length} photos`, additions.length === 1 ? additions[0] : null, () =>
+      const label = options.label ?? (additions.length === 1 ? "Add" : `Add ${additions.length} photos`);
+      change(label, additions.length === 1 ? additions[0] : null, () =>
         set((state) => ({ items: [...state.items, ...additions], selectedId: state.selectedId ?? additions[0].id })),
       );
 
@@ -761,10 +888,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       try {
         // Numbered left to right, as people read a group photo.
         const faces = (await ipc.detectFaces(item.path)).sort((a, b) => a.x + a.width / 2 - (b.x + b.width / 2));
-        const drawn = get().items.find((i) => i.id === id)?.people ?? [];
-        patch({ detecting: false, people: [...faces.map((subject) => ({ subject, on: true })), ...drawn] });
+        const now = get().items.find((i) => i.id === id);
+        const drawn = now?.people ?? [];
+        const people = now?.peopleHint ? [...reapplyPeople(faces, now.peopleHint), ...drawn] : [...faces.map((subject) => ({ subject, on: true })), ...drawn];
+        patch({ detecting: false, people, peopleHint: undefined });
       } catch {
-        patch({ detecting: false, people: get().items.find((i) => i.id === id)?.people ?? [] });
+        const now = get().items.find((i) => i.id === id);
+        const drawn = now?.peopleHint ? reapplyPeople([], now.peopleHint) : [];
+        patch({ detecting: false, people: [...drawn, ...(now?.people ?? [])], peopleHint: undefined });
       }
     },
 
@@ -812,6 +943,47 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
       if (get().items.length === 0) return;
       cancelItems(get().items);
       change("Clear the queue", null, () => set({ items: [], selectedId: null }));
+    },
+
+    restoreSession: async () => {
+      const session = get().restore;
+      if (!session) return;
+      set({ restore: null });
+      const paths = session.items.map((i) => i.path);
+      const there = await ipc.pathsExist(paths).catch(() => paths.map(() => true));
+      const byPath = new Map(session.items.map((i) => [i.path, i]));
+      const found = paths.filter((_, n) => there[n]);
+      const missing = paths.length - found.length;
+      if (found.length > 0) {
+        set((state) => ({ settings: { ...state.settings, ...session.edits } }));
+        await get().addPaths(found, {
+          exact: true,
+          label: "Restore the last session",
+          extra: (path) => {
+            const saved = byPath.get(path);
+            return { ...(saved?.own ? { own: saved.own } : {}), ...(saved?.people?.length ? { peopleHint: saved.people } : {}) };
+          },
+        });
+        const selected = get().items.find((i) => i.path === session.selectedPath);
+        if (selected) get().selectItem(selected.id);
+        // Photos whose people choices were kept: find their faces again now.
+        for (const item of get().items) if (item.peopleHint && !item.people) void get().detectFaces(item.id);
+      }
+      const back = `${found.length} ${found.length === 1 ? "photo" : "photos"}`;
+      get().notify(
+        missing === 0
+          ? `Restored ${back} with their edits.`
+          : found.length === 0
+            ? `The photos from last time are no longer there (moved, renamed or deleted).`
+            : `Restored ${back}. ${missing} ${missing === 1 ? "is" : "are"} no longer there (moved, renamed or deleted).`,
+      );
+    },
+
+    startFresh: () => {
+      set({ restore: null });
+      void Promise.resolve()
+        .then(() => ipc.clearSession())
+        .catch(() => {});
     },
 
     selectItem: (selectedId) => {

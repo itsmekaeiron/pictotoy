@@ -52,6 +52,7 @@
   --width-queue-compact: 224px;
   --width-inspector-compact: 264px;
   --width-canvas-min: 320px;
+  --width-rail: 56px; /* the queue, collapsed to a column of buttons */
   --width-empty-copy: 320px;
 
   /* Warm ramp from the brand: Paper (#f5eee3) to Ink (#1c1a17). Chrome only: the area behind a

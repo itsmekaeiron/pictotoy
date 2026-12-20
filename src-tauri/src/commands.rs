@@ -55,6 +55,12 @@ pub async fn expand_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     .await
 }
 
+/// Which of these queued paths (a document page as `file.pdf#page=3`) are still there, in order.
+#[tauri::command]
+pub async fn paths_exist(paths: Vec<PathBuf>) -> Result<Vec<bool>> {
+    blocking(move || Ok(paths.iter().map(|p| codecs::split_page(p).0.is_file()).collect())).await
+}
+
 fn walk(path: &Path, out: &mut BTreeSet<PathBuf>, depth: usize) {
     // Symlink loops and absurdly deep trees stop here.
     if depth > 32 {
@@ -352,6 +358,30 @@ pub async fn paste_clipboard(app: AppHandle) -> Result<Vec<PathBuf>> {
         .join("Pictotoy")
         .join("Pasted");
     blocking(move || crate::clipboard::paste(&folder)).await
+}
+
+fn session_dir(app: &AppHandle) -> Result<PathBuf> {
+    use tauri::Manager;
+    app.path().app_data_dir().map_err(|e| Error::Internal(format!("no app data folder: {e}")))
+}
+
+/// The last session as the frontend saved it, or None.
+#[tauri::command]
+pub async fn load_session(app: AppHandle) -> Result<Option<String>> {
+    let dir = session_dir(&app)?;
+    blocking(move || Ok(crate::session::load(&dir))).await
+}
+
+#[tauri::command]
+pub async fn save_session(app: AppHandle, json: String) -> Result<()> {
+    let dir = session_dir(&app)?;
+    blocking(move || crate::session::save(&dir, &json)).await
+}
+
+#[tauri::command]
+pub async fn clear_session(app: AppHandle) -> Result<()> {
+    let dir = session_dir(&app)?;
+    blocking(move || crate::session::clear(&dir)).await
 }
 
 /// Ask GitHub for the latest release. Only called when the user allows update checks.

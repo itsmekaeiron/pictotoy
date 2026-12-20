@@ -10,6 +10,11 @@ vi.mock("./ipc", async (original) => ({
     preview: async () => "blob:x",
     plan: async () => ({}),
     cancelBatch: async () => {},
+    pathsExist: async (paths: string[]) => paths.map((p) => !p.includes("gone")),
+    detectFaces: async () => [
+      { x: 0, y: 0, width: 40, height: 40, score: 0.9 },
+      { x: 100, y: 0, width: 40, height: 40, score: 0.9 },
+    ],
   },
 }));
 
@@ -182,5 +187,66 @@ describe("several photos at once", () => {
     expect(titles()[titles().length - 1]).toBe("Paste edits · 2 photos");
     s().undo();
     expect(own("b.jpg")).toBeUndefined();
+  });
+});
+
+describe("restoring the last session", () => {
+  const frame = { quarter: 1 as const, flipH: false, flipV: false, angle: 0, aspect: null, crop: null, anchor: "center" as const };
+
+  it("brings back the photos in order with their edits, skipping ones that are gone", async () => {
+    useWorkspaceStore.setState({ items: [], selectedId: null, past: [] });
+    useWorkspaceStore.setState({
+      restore: {
+        version: 1,
+        savedAt: 0,
+        edits: { look: look("momiji"), retouch: null, frame: null },
+        selectedPath: "C:/p/z.jpg",
+        items: [{ path: "C:/p/z.jpg", own: { frame } }, { path: "C:/p/gone.jpg" }, { path: "C:/p/a.jpg" }],
+      },
+    });
+    await s().restoreSession();
+    expect(s().restore).toBeNull();
+    expect(s().items.map((i) => i.name)).toEqual(["z.jpg", "a.jpg"]);
+    expect(s().items[0].own).toEqual({ frame });
+    expect(s().settings.look).toEqual(look("momiji"));
+    expect(s().selectedId).toBe(idOf("z.jpg"));
+    expect(s().notice?.message).toMatch(/Restored 2 photos\. 1 is no longer there/);
+    // One step to undo.
+    expect(titles()).toEqual(["Restore the last session"]);
+  });
+
+  it("finds faces again and leaves out the people left out before", async () => {
+    useWorkspaceStore.setState({ items: [], selectedId: null, past: [] });
+    useWorkspaceStore.setState({
+      restore: {
+        version: 1,
+        savedAt: 0,
+        edits: { look: null, retouch: null, frame: null },
+        selectedPath: null,
+        items: [{ path: "C:/p/group.jpg", people: [{ x: 98, y: 2, width: 40, height: 40, on: false }] }],
+      },
+    });
+    await s().restoreSession();
+    await vi.waitFor(() => expect(s().items[0].people).toBeDefined());
+    expect(s().items[0].people!.map((p) => p.on)).toEqual([true, false]);
+    expect(s().items[0].peopleHint).toBeUndefined();
+  });
+
+  it("starting fresh forgets it", () => {
+    useWorkspaceStore.setState({ restore: { version: 1, savedAt: 0, edits: { look: null, retouch: null, frame: null }, selectedPath: null, items: [{ path: "C:/x.jpg" }] } });
+    s().startFresh();
+    expect(s().restore).toBeNull();
+  });
+});
+
+describe("goal cards", () => {
+  it("set the output as one change and keep the look", () => {
+    useWorkspaceStore.setState({ formats: [{ id: "jpeg", write: true, name: "JPEG" }] as never, past: [] });
+    s().setEdit({ look: look("sakura") }, "Look: Sakura");
+    s().pickGoal("share");
+    expect(s().settings).toMatchObject({ format: "jpeg", quality: 90, maxEdge: 2048, keepMetadata: false, look: look("sakura") });
+    expect(titles()).toEqual(["Look: Sakura · all photos", "Goal: Share online"]);
+    s().undo();
+    expect(s().settings.format).toBe("png");
   });
 });
