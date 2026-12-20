@@ -1182,6 +1182,8 @@ fn write_atomic(target: &Target, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).map_err(|source| Error::Write { path: dir.to_path_buf(), source })?;
     let tmp = dir.join(format!(".{}.pictotoy-tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("out")));
+    // A watched folder mustn't pick up what we save into it.
+    crate::watch::wrote(path);
     fs::write(&tmp, bytes).map_err(|source| Error::Write { path: tmp.clone(), source })?;
     let committed = if target.replace {
         fs::rename(&tmp, path)

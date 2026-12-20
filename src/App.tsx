@@ -72,6 +72,8 @@ import { PasteDialog } from "./PasteDialog";
 import { DragOutChip, draggingOut } from "./DragOut";
 import { SampleButton, SampleTip } from "./Sample";
 import { VersionsSection } from "./VersionsPanel";
+import { WatchSection } from "./WatchPanel";
+import { listenOutside } from "./watching";
 import { isTyping } from "./keys";
 import { ShortcutsDialog, useShortcuts } from "./ShortcutsDialog";
 import { GoalCards, GoalSection, showMoreOptions, useGoal } from "./GoalPanel";
@@ -128,6 +130,8 @@ function App() {
   const inspectorWidth = useLayout((s) => s.inspectorWidth);
 
   useEffect(() => (inDesktopApp ? init() : undefined), [init]);
+  // Files opened from Explorer, and photos arriving in a watched folder.
+  useEffect(() => (inDesktopApp ? listenOutside() : undefined), []);
 
   // Native drag-and-drop: the webview hands us real file paths (folders included).
   useEffect(() => {
@@ -1700,6 +1704,8 @@ function Inspector() {
             </section>
 
             </div>
+
+            <WatchSection />
 
             <section className="setting-section">
               <p className="field-label">Save to</p>

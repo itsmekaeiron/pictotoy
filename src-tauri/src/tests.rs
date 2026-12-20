@@ -1546,3 +1546,40 @@ fn variants_save_more_versions_of_each_photo() {
     let renamed = pipeline::convert(&src_path, &s, &o).unwrap();
     assert_eq!(renamed.variants[1].output.as_deref(), Some(out("lake-square (1).jpg").as_path()));
 }
+
+/// Explorer's "Convert with Pictotoy" is offered for every format Pictotoy reads (save a few
+/// rare spellings), the same in both installers.
+#[test]
+fn explorer_menu_lists_every_photo_format() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("windows");
+    let nsh = std::fs::read_to_string(dir.join("hooks.nsh")).unwrap();
+    let wxs = std::fs::read_to_string(dir.join("explorer.wxs")).unwrap();
+    // Too generic or too rare to claim in Explorer.
+    let left_out = ["raw", "pic", "rgbe", "icb", "vda", "vst"];
+    for id in registry::ALL {
+        if !registry::availability(id).read {
+            continue;
+        }
+        for ext in registry::spec(id).extensions.iter().filter(|e| !left_out.contains(e)) {
+            let key = format!("SystemFileAssociations\\.{ext}\\shell\\Pictotoy.Convert");
+            assert!(nsh.contains(&format!("PICTOTOY_VERB \"SystemFileAssociations\\.{ext}\"")), "hooks.nsh lacks .{ext}");
+            assert!(nsh.contains(&format!("PICTOTOY_UNVERB \"SystemFileAssociations\\.{ext}\"")), "hooks.nsh doesn't remove .{ext}");
+            assert!(wxs.contains(&key), "explorer.wxs lacks .{ext}");
+        }
+    }
+    assert!(nsh.contains("PICTOTOY_VERB \"Directory\"") && wxs.contains("Classes\\Directory\\shell\\Pictotoy.Convert"));
+    let conf = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.windows.conf.json")).unwrap();
+    assert!(conf.contains("./windows/hooks.nsh") && conf.contains("./windows/explorer.wxs") && conf.contains("\"ExplorerMenu\""));
+}
+
+/// What Explorer passes on the command line: the files and folders that exist, flags left out.
+#[test]
+fn opened_paths_come_from_the_command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.jpg"), b"x").unwrap();
+    let got = crate::commands::paths_in(
+        ["--flag".to_string(), "a.jpg".into(), dir.path().join("missing.png").to_string_lossy().into(), dir.path().to_string_lossy().into()],
+        dir.path(),
+    );
+    assert_eq!(got, [dir.path().join("a.jpg"), dir.path().to_path_buf()]);
+}

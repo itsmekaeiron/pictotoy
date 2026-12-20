@@ -27,6 +27,8 @@ export type Choices = {
   pasteKinds?: string[];
   /** The tip over the sample photo was closed. */
   sampleTipSeen?: boolean;
+  /** The folder watched last. */
+  watchFolder?: string;
 };
 
 export const INSPECTOR_WIDTH = { min: 264, max: 480, initial: 296 } as const;

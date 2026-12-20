@@ -98,7 +98,7 @@ const fn base(id: FormatId, name: &'static str, extensions: &'static [&'static s
     }
 }
 
-const ALL: [FormatId; 23] = [
+pub(crate) const ALL: [FormatId; 23] = [
     FormatId::Jpeg,
     FormatId::Png,
     FormatId::Webp,

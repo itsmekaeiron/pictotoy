@@ -1,0 +1,332 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Explorer's right-click "Convert with Pictotoy", for the photos Pictotoy reads and for folders.
+     Same list as hooks.nsh (the NSIS installer); removed with the app. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="ExplorerMenu" Guid="7d2f6b0e-4c1a-4f7e-9a51-3b1f2e8c6d40">
+        <RegistryValue Root="HKLM" Key="Software\Pictotoy" Name="ExplorerMenu" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.jpg\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.jpeg\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.jpe\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.jfif\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.png\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.apng\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.webp\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.avif\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.jxl\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.heic\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.heif\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.hif\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.tif\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.tiff\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.gif\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.bmp\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.dib\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.ico\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.icns\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.cur\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.qoi\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.exr\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.hdr\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.psd\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.psb\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.svg\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.svgz\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.tga\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.dds\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pnm\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pbm\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pgm\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.ppm\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pam\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.jxr\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.wdp\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.hdp\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.dng\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.cr2\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.cr3\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.crw\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.nef\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.nrw\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.arw\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.srf\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.sr2\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.raf\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.orf\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.rw2\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pef\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.srw\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.x3f\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.3fr\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.fff\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.iiq\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.mos\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.mef\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.mrw\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.erf\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.kdc\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.dcr\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.rwl\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\Pictotoy.Convert">
+          <RegistryValue Type="string" Value="Convert with Pictotoy" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLDIR]pictotoy.exe,0" />
+          <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLDIR]pictotoy.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

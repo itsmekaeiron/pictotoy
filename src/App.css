@@ -2900,6 +2900,21 @@ kbd {
   cursor: default;
 }
 
+.watch-status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  color: var(--text-primary);
+  font-size: var(--type-small);
+}
+
+.watch-status svg {
+  flex: 0 0 auto;
+  color: var(--semantic-success);
+}
+
 .fill-color {
   width: var(--size-control-sm);
   height: var(--size-control-sm);

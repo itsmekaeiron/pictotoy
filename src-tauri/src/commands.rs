@@ -426,6 +426,47 @@ pub fn drag_out(window: tauri::Window, paths: Vec<PathBuf>, image: Option<Vec<u8
         .map_err(|e| Error::Internal(e.to_string()))
 }
 
+/// Watch `folder` for new photos (`None` stops). They arrive as `watch://found` events with
+/// their paths. Returns the folder now watched.
+#[tauri::command]
+pub fn watch_folder(app: AppHandle, folder: Option<PathBuf>, watcher: State<'_, crate::watch::Watcher>) -> Result<Option<PathBuf>> {
+    match folder {
+        Some(folder) => {
+            if !folder.is_dir() {
+                return Err(Error::Read { path: folder, source: std::io::ErrorKind::NotFound.into() });
+            }
+            watcher.start(folder, move |paths| {
+                let _ = app.emit("watch://found", paths);
+            });
+        }
+        None => watcher.stop(),
+    }
+    Ok(watcher.folder())
+}
+
+/// Files the app was asked to open (Explorer's "Convert with Pictotoy", or a drop on its icon)
+/// that the window hasn't taken yet.
+#[derive(Default)]
+pub struct Opened(pub Mutex<Vec<PathBuf>>);
+
+/// The paths in a command line: existing files and folders, flags left out.
+pub fn paths_in(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<PathBuf> {
+    args.into_iter()
+        .filter(|a| !a.starts_with("--"))
+        .map(|a| {
+            let p = PathBuf::from(a);
+            if p.is_absolute() { p } else { cwd.join(p) }
+        })
+        .filter(|p| p.exists())
+        .collect()
+}
+
+/// Takes the files waiting to be opened.
+#[tauri::command]
+pub fn take_opened(opened: State<'_, Opened>) -> Vec<PathBuf> {
+    std::mem::take(&mut *opened.0.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 fn session_dir(app: &AppHandle) -> Result<PathBuf> {
     use tauri::Manager;
     app.path().app_data_dir().map_err(|e| Error::Internal(format!("no app data folder: {e}")))

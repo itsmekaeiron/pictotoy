@@ -389,6 +389,10 @@ export const ipc = {
     invoke<ResultView>("open_result_view", { path, settings, subjects: subjects ?? null, space }),
   /** The faces in a file, largest first. */
   detectFaces: (path: string) => invoke<Subject[]>("detect_faces", { path }),
+  /** Watch a folder for new photos (null stops); the folder now watched. */
+  watchFolder: (folder: string | null) => invoke<string | null>("watch_folder", { folder }),
+  /** Files the app was asked to open from outside (Explorer) and hasn't taken yet. */
+  takeOpened: () => invoke<string[]>("take_opened"),
   /** The sample photo, copied where its results can be saved; its path. */
   samplePhoto: () => invoke<string>("sample_photo"),
   /** Starts dragging files out of the window, with `image` (PNG bytes) under the pointer. */
