@@ -99,7 +99,7 @@ export function VersionsSection() {
               >
                 {SHAPES.map((o) => (
                   <option key={o.label} value={o.aspect ? o.aspect.join(":") : "same"}>
-                    {o.aspect ? o.label : "Same as the photo"}
+                    {o.aspect ? o.label : "Same shape"}
                   </option>
                 ))}
               </Select>

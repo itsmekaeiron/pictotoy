@@ -1,4 +1,4 @@
-import { AnimatePresence, MotionConfig, Reorder, motion, useReducedMotion, useSpring as useSpringValue } from "motion/react";
+import { AnimatePresence, MotionConfig, Reorder, motion, useDragControls, useReducedMotion, useSpring as useSpringValue } from "motion/react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -523,6 +523,9 @@ const QueueRow = memo(function QueueRow({ item, index, onDragStart, still = fals
   const reduced = useReducedMotion();
   const snappy = useSpring("snappy");
   const smooth = useSpring("smooth");
+  // Started from React's pointerdown, so a control that stops it (the drag-out chip) keeps the
+  // row still: the default listener is native and would lift the row under a drag out of the window.
+  const controls = useDragControls();
   const active = isActive(item);
   const canRetry = isRetryable(item);
   const blocked = item.warnings.some((w) => w.severity === "block");
@@ -533,6 +536,9 @@ const QueueRow = memo(function QueueRow({ item, index, onDragStart, still = fals
       value={item}
       id={item.id}
       onDragStart={onDragStart}
+      dragListener={false}
+      dragControls={controls}
+      onPointerDown={(e) => controls.start(e)}
       // New files fly in from the canvas side; a small per-row delay lets a drop read as a stream.
       initial={still ? false : reduced ? { opacity: 0 } : { opacity: 0, x: 48, scale: 0.97 }}
       animate={{ opacity: 1, x: 0, scale: 1, transition: { ...smooth, delay: reduced ? 0 : Math.min(index, 12) * 0.02 } }}

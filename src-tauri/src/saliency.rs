@@ -2,8 +2,8 @@
 //!
 //! Frequency-tuned saliency (Achanta et al., 2009): on a small, slightly blurred copy, a pixel
 //! stands out by how far its Lab colour is from the photo's average colour. The focus is the
-//! weighted centre of the pixels standing out at least twice as much as the average pixel, with a
-//! gentle pull toward the middle so a busy edge doesn't win over a clear subject. A photo with
+//! centre of the pixels standing out more than three quarters of the photo, weighted by how much
+//! more, with a gentle pull toward the middle so a busy edge doesn't win over a clear subject. A photo with
 //! nothing standing out (a flat wall, an even sky) has no focus, and the crop stays centred.
 
 use image::{DynamicImage, imageops::FilterType};
@@ -47,11 +47,17 @@ pub fn focus(img: &DynamicImage) -> Option<(f64, f64)> {
     if avg < FLAT {
         return None;
     }
+    // What stands out is what's above the photo's upper quarter: on a plain background that's
+    // only the subject; in a busy photo, its most distinctive parts.
+    let mut sorted = sal.clone();
+    sorted.sort_by(f64::total_cmp);
+    let floor = sorted[(sorted.len() * 3) / 4];
     let (mut sx, mut sy, mut sw_total) = (0.0, 0.0, 0.0);
     let (cx, cy) = (f64::from(sw) / 2.0, f64::from(sh) / 2.0);
     let reach = cx.hypot(cy);
     for (i, &s) in sal.iter().enumerate() {
-        if s < 2.0 * avg {
+        let s = s - floor;
+        if s <= 0.0 {
             continue;
         }
         let (x, y) = ((i as u32 % sw) as f64 + 0.5, (i as u32 / sw) as f64 + 0.5);
@@ -108,5 +114,14 @@ mod tests {
         let img = RgbImage::from_fn(300, 200, |x, _| Rgb([120 + (x % 3) as u8, 120, 120]));
         assert_eq!(focus(&DynamicImage::ImageRgb8(img)), None);
         assert_eq!(focus(&DynamicImage::ImageRgb8(RgbImage::new(4, 4))), None);
+    }
+
+    #[test]
+    fn a_busy_landscape_still_has_a_focus() {
+        // The sample photo: lake on the left, larches on the right. Nothing stands out twice as
+        // much as the average, but the trees stand out most.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/lake-khovsgol.jpg");
+        let (x, y) = focus_file(&path).unwrap().expect("a focus");
+        assert!(x > 1400.0 && y < 800.0, "{x} {y}");
     }
 }

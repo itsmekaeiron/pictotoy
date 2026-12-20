@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dragOutPaths } from "./DragOut";
+import { dragOutPaths, ownDrop } from "./DragOut";
 import { isSample } from "./Sample";
 
 const row = (id: string, output?: string, status: "done" | "queued" = output ? "done" : "queued") =>
@@ -27,6 +27,18 @@ describe("dragging converted files out", () => {
   it("carries nothing from a row that isn't converted", () => {
     expect(dragOutPaths({ items, selectedId: "c", selectedIds: ["a", "c"] }, "c")).toEqual([]);
     expect(dragOutPaths({ items: [row("x", "C:/x.jpg", "queued")], selectedId: null, selectedIds: [] }, "x")).toEqual([]);
+  });
+});
+
+describe("a drop of our own files", () => {
+  it("is ignored while the drag is on and just after it ends", () => {
+    expect(ownDrop(1000, null, 5000)).toBe(true);
+    // The drop on our own window comes in after the end.
+    expect(ownDrop(null, 5000, 5400)).toBe(true);
+    expect(ownDrop(null, 5000, 6500)).toBe(false);
+    expect(ownDrop(null, null, 5000)).toBe(false);
+    // A missed end doesn't block drops for good.
+    expect(ownDrop(1000, null, 200_000)).toBe(false);
   });
 });
 

@@ -5,7 +5,7 @@ const started: { paths: string[]; settings: { variants: unknown[] } }[] = [];
 vi.mock("./ipc", async (original) => ({
   ...(await original<typeof import("./ipc")>()),
   ipc: {
-    expandPaths: async (paths: string[]) => paths,
+    expandPaths: async (paths: string[]) => paths.flatMap((p) => (p === "C:/e" ? ["C:/e/a.jpg", "C:/e/b.jpg"] : [p])),
     inspect: async () => ({ info: { width: 400, height: 300 }, metadata: {}, fileSize: 1, exifUnreadable: false }),
     preview: async () => "blob:x",
     plan: async () => ({}),
@@ -40,5 +40,12 @@ describe("a watched folder", () => {
     await vi.waitFor(() => expect(started.flatMap((b) => b.paths)).toEqual(["C:/w/new1.jpg", "C:/w/new2.png"]));
     const past = store.useWorkspaceStore.getState().past;
     expect(past[past.length - 1]?.label).toBe("Add 2 from the watched folder");
+  });
+
+  it("converts the photos in a folder chosen in Explorer", async () => {
+    started.length = 0;
+    const n = await watching.addAndConvert(["C:/e"], "Convert from Explorer", { folders: true });
+    expect(n).toBe(2);
+    await vi.waitFor(() => expect(started.flatMap((b) => b.paths)).toEqual(["C:/e/a.jpg", "C:/e/b.jpg"]));
   });
 });

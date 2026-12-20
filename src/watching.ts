@@ -21,22 +21,27 @@ export async function watchFolder(folder: string | null) {
   }
 }
 
-/** Add `paths` and convert the ones that can be, as one step. */
-export async function addAndConvert(paths: string[], label: string) {
-  const store = useWorkspaceStore.getState();
-  await store.addPaths(paths, { label, exact: true });
+/**
+ * Add `paths` and convert the ones that can be, as one step. With `folders`, a folder among
+ * them brings in the photos inside it.
+ */
+export async function addAndConvert(paths: string[], label: string, { folders = false } = {}) {
+  const before = new Set(useWorkspaceStore.getState().items.map((i) => i.id));
+  await useWorkspaceStore.getState().addPaths(paths, { label, exact: !folders });
   const wanted = new Set(paths);
+  // The files named (even ones already in the queue) and whatever was just added for them.
   const ids = useWorkspaceStore
     .getState()
-    .items.filter((i) => wanted.has(i.path))
+    .items.filter((i) => wanted.has(i.path) || !before.has(i.id))
     .map((i) => i.id);
   useWorkspaceStore.getState().retry(ids);
   return ids.length;
 }
 
+/** Files chosen with "Convert with Pictotoy" in Explorer: converted with the current settings. */
 async function takeOpened() {
   const paths = await ipc.takeOpened();
-  if (paths.length) await useWorkspaceStore.getState().addPaths(paths, { label: paths.length === 1 ? "Open from Explorer" : `Open ${paths.length} from Explorer` });
+  if (paths.length) await addAndConvert(paths, paths.length === 1 ? "Convert from Explorer" : `Convert ${paths.length} from Explorer`, { folders: true });
 }
 
 /** Listen for watched-folder arrivals and files opened from outside. Returns a stop function. */

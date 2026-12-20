@@ -42,7 +42,8 @@ export function SampleTip() {
     setSeen(true);
   };
   return (
-    <aside className="sample-tip" aria-label="About the sample photo">
+    // Inside the viewer: its own clicks, not a pan of the photo.
+    <aside className="sample-tip" aria-label="About the sample photo" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
       <p>
         <strong>A photo to play with.</strong> Try a look, a new shape with a blurred fill, or AI upscaling, then press Convert. Nothing
         here changes the photo itself.

@@ -20,12 +20,23 @@ export function dragOutPaths(s: { items: Row[]; selectedId: string | null; selec
 
 // While our own files are being dragged, drops on the window are ignored (they'd be added back).
 let activeSince: number | null = null;
+let endedAt: number | null = null;
 let listening = false;
 
-/** Whether a drag out of the window is under way. */
-export function draggingOut() {
+/**
+ * Whether a drop now is our own drag coming back: one under way, or one that has just ended.
+ * A drop on our own window reaches us after the end does (it waits behind the drag in the
+ * event loop), so the end keeps counting for a moment.
+ */
+export function ownDrop(since: number | null, ended: number | null, now: number) {
   // A drag never lasts this long; if the end was missed, don't block drops for good.
-  return activeSince !== null && performance.now() - activeSince < 120_000;
+  if (since !== null) return now - since < 120_000;
+  return ended !== null && now - ended < 1_000;
+}
+
+/** Whether a drag out of the window is under way, or its drop may still be arriving. */
+export function draggingOut() {
+  return ownDrop(activeSince, endedAt, performance.now());
 }
 
 async function listenForEnd() {
@@ -35,6 +46,7 @@ async function listenForEnd() {
     const { listen } = await import("@tauri-apps/api/event");
     await listen("drag-out-ended", () => {
       activeSince = null;
+      endedAt = performance.now();
     });
   } catch {
     listening = false;
