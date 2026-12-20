@@ -1,8 +1,11 @@
 # Pictotoy
 
-An offline image converter and AI upscaler for the desktop. Convert between dozens of formats
-without losing detail, and enlarge images 2×, 3× or 4× on your own GPU. Your images never leave
-your computer: no accounts, no uploads, no telemetry.
+An offline photo converter for the desktop, with color looks, skin retouch, smart framing and
+AI upscaling. Convert between dozens of formats without losing detail, and enlarge images 2×, 3×
+or 4× on your own GPU. Your photos never leave your computer: no accounts, no uploads, no
+telemetry.
+
+![Pictotoy with the Momiji look, comparing the original and the result](docs/screenshots/looks.png)
 
 Free and open source under the [MIT License](LICENSE). If Pictotoy is useful to you, you can
 [buy me a coffee](https://buymeacoffee.com/kaei).
@@ -42,6 +45,22 @@ To update, run the newer installer; it upgrades the app in place.
   keeps pores, even tone, brightening, warmth and a soft "glass skin" glow. Choose who gets
   retouched, or draw a box around a face it missed. Eyes, brows, lips and hair stay sharp. See
   [Skin retouch](#skin-retouch).
+- **Frame and reframe.** Crop, turn, mirror and straighten. Pick a shape (1:1, 5:4, 3:2, 16:9
+  or free) and the crop goes around the people in the photo, or else around what stands out. When
+  a photo doesn't fit the shape, keep all of it and fill the rest with a blur of the photo, its
+  edges mirrored or a color. Nothing is made up.
+- **More versions of each photo.** One convert can also save a web copy, a square, a 9:16 story
+  or a thumbnail, each with its own format, size and shape.
+- **Watch a folder.** Photos copied or saved into a folder are added and converted with your
+  settings while Pictotoy is open. Or right-click photos and folders in Explorer and choose
+  **Convert with Pictotoy** (on Windows 11, under **Show more options**).
+- **Drag converted files out** of the window to a folder, a chat or another app.
+- **Undo everything, edit many at once.** Every change can be undone and redone by name. Select
+  several photos to give them the same look, retouch or framing, or copy one photo's edits and
+  paste them on others.
+- **Start from a goal.** Open on Windows, Share online, Make smaller, Keep a perfect copy, Print
+  or Bigger & sharper set the right format and size; the details stay under More options. Your
+  photos and their edits are offered back when you reopen Pictotoy.
 - **AI upscaling.** 2×, 3× or 4× with Real-ESRGAN (photo and illustration models) and an
   adjustable denoise, or Lanczos3 without a GPU. See [How upscaling works](#how-upscaling-works).
 - **Batches.** Convert whole folders in parallel, with pause, resume, cancel, retry and undo.
@@ -54,6 +73,16 @@ To update, run the newer installer; it upgrades the app in place.
   and pasting images straight from the clipboard.
 - **Accessible.** Screen-reader labels, visible focus, WCAG AA contrast in light and dark
   themes, and reduced motion when the OS asks for it.
+
+| | |
+| --- | --- |
+| ![Skin retouch, comparing the original and the Soft style](docs/screenshots/retouch.png) | ![The Frame tab: a 1:1 shape with the rest filled by a blur of the photo](docs/screenshots/frame.png) |
+| **Skin retouch** smooths and evens skin while keeping its texture. | **Frame** a photo to any shape, cropped or filled. |
+| ![More versions: a square and a 9:16 story saved with each photo](docs/screenshots/versions.png) | ![The start screen with goal cards](docs/screenshots/welcome.png) |
+| **More versions** from one convert. | **Start from a goal**, or keep every setting. |
+
+<sub>Photos in the screenshots: "Lake Khövsgöl, Mongolia" by Bernard Gagnon and "Face portrait"
+by William Stitt, both released under CC0 (via Wikimedia Commons).</sub>
 
 ## Privacy
 
