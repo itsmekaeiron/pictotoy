@@ -685,6 +685,7 @@ mod tests {
             upscale: None,
             max_edge: None,
             frame: None,
+            variants: Vec::new(),
         };
         let lossy = views.open_result(&path, &s, None, DisplaySpace::Srgb).unwrap();
         assert!(lossy.stats.encoded && lossy.stats.bytes.unwrap() > 0 && lossy.stats.psnr.unwrap() > 35.0);

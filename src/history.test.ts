@@ -16,6 +16,7 @@ const settings: ConvertSettings = {
   upscale: null,
   maxEdge: null,
   frame: null,
+  variants: [],
 };
 
 const item = (id: string, patch: Partial<QueueItem> = {}): QueueItem => ({ id, path: `C:/p/${id}.jpg`, name: `${id}.jpg`, status: "ready", warnings: [], ...patch });

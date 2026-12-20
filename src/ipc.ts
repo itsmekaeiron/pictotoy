@@ -1,7 +1,7 @@
 // Typed wrappers for the Rust commands. The types mirror src-tauri/src (serde camelCase).
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { FrameSettings } from "./frame";
+import type { Fill, FrameSettings } from "./frame";
 
 export type { FrameSettings };
 
@@ -225,6 +225,33 @@ export type ConvertSettings = {
   maxEdge: number | null;
   /** Turn, flip, straighten and crop: after retouching, before the look. */
   frame: FrameSettings | null;
+  /** More files saved from each photo: other formats, sizes or shapes, with the same edits. */
+  variants: Variant[];
+};
+
+/** One more file saved from each photo. */
+export type Variant = {
+  /** Added to the file name: "{name}-{suffix}". */
+  suffix: string;
+  format: FormatId;
+  lossless: boolean;
+  /** 1–100; null is the format's default. */
+  quality: number | null;
+  /** The long edge at most; null keeps the full size. */
+  maxEdge: number | null;
+  /** Another shape (cropped, or filled with `fill`); null keeps the main framing. */
+  aspect: [number, number] | null;
+  fill: Fill | null;
+};
+
+export type VariantReport = {
+  suffix: string;
+  format: FormatId;
+  /** null when skipped (the name was taken, or the format can't hold this photo). */
+  output: string | null;
+  bytesOut: number;
+  warnings: Warning[];
+  verify: VerifyReport | null;
 };
 
 export type Conflict = "rename" | "overwrite" | "skip";
@@ -263,6 +290,8 @@ export type ConvertReport = {
   warnings: Warning[];
   verify: VerifyReport | null;
   elapsedMs: number;
+  /** The other versions, in the order asked. */
+  variants: VariantReport[];
 };
 
 export type UiError = { code: string; message: string; detail: string };

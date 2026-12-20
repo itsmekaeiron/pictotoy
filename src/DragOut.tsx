@@ -9,13 +9,13 @@ type Row = Pick<QueueItem, "id" | "status" | "report">;
 
 /** The converted files a drag from `id` carries: the selection's, when `id` is in it. */
 export function dragOutPaths(s: { items: Row[]; selectedId: string | null; selectedIds: string[] }, id: string): string[] {
-  const output = (i: Row | undefined) => (i?.status === "done" ? i.report?.output : undefined) ?? null;
-  const own = output(s.items.find((i) => i.id === id));
-  if (!own) return [];
-  if (!isSelected(s, id)) return [own];
-  return selectionOf(s)
-    .map(output)
-    .filter((p): p is string => !!p);
+  // The main file and every other version saved.
+  const outputs = (i: Row | undefined): string[] =>
+    i?.status === "done" && i.report ? [i.report.output, ...(i.report.variants ?? []).map((v) => v.output)].filter((p): p is string => !!p) : [];
+  const own = outputs(s.items.find((i) => i.id === id));
+  if (!own.length) return [];
+  if (!isSelected(s, id)) return own;
+  return selectionOf(s).flatMap(outputs);
 }
 
 // While our own files are being dragged, drops on the window are ignored (they'd be added back).

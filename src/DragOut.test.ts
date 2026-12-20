@@ -16,6 +16,14 @@ describe("dragging converted files out", () => {
     expect(dragOutPaths({ items, selectedId: "d", selectedIds: ["d", "c", "a"] }, "a")).toEqual(["C:/out/a.jpg", "C:/out/d.png"]);
   });
 
+  it("carries the other versions saved too", () => {
+    const withVersions = {
+      ...row("v", "C:/out/v.png"),
+      report: { output: "C:/out/v.png", variants: [{ output: "C:/out/v-web.webp" }, { output: null }, { output: "C:/out/v-square.jpg" }] },
+    } as unknown as ReturnType<typeof row>;
+    expect(dragOutPaths({ items: [withVersions], selectedId: null, selectedIds: [] }, "v")).toEqual(["C:/out/v.png", "C:/out/v-web.webp", "C:/out/v-square.jpg"]);
+  });
+
   it("carries nothing from a row that isn't converted", () => {
     expect(dragOutPaths({ items, selectedId: "c", selectedIds: ["a", "c"] }, "c")).toEqual([]);
     expect(dragOutPaths({ items: [row("x", "C:/x.jpg", "queued")], selectedId: null, selectedIds: [] }, "x")).toEqual([]);

@@ -71,6 +71,7 @@ import { Hint, Titlebar, TotoyMark, detectPlatform } from "./Titlebar";
 import { PasteDialog } from "./PasteDialog";
 import { DragOutChip, draggingOut } from "./DragOut";
 import { SampleButton, SampleTip } from "./Sample";
+import { VersionsSection } from "./VersionsPanel";
 import { isTyping } from "./keys";
 import { ShortcutsDialog, useShortcuts } from "./ShortcutsDialog";
 import { GoalCards, GoalSection, showMoreOptions, useGoal } from "./GoalPanel";
@@ -440,8 +441,13 @@ function metaLine(item: QueueItem, paused: boolean) {
       return paused ? "Paused" : "Waiting";
     case "converting":
       return item.paused ? "Paused" : `${stageLabel(item)}…`;
-    case "done":
-      return item.report ? `Saved · ${formatBytes(item.report.bytesOut)}` : "Saved";
+    case "done": {
+      if (!item.report) return "Saved";
+      const more = (item.report.variants ?? []).filter((v) => v.output).length;
+      const versions = more ? `${more} more version${more === 1 ? "" : "s"}` : "";
+      if (!item.report.output) return `Saved ${versions}`;
+      return `Saved · ${formatBytes(item.report.bytesOut)}${versions ? ` + ${versions}` : ""}`;
+    }
     case "skipped":
       return "Skipped: a file with that name exists";
     case "failed":
@@ -1678,6 +1684,8 @@ function Inspector() {
             <SizeSection />
 
             <UpscaleSection />
+
+            <VersionsSection />
 
             <section className="setting-section">
               <p className="field-label">Metadata</p>

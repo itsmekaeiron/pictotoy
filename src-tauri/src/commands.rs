@@ -175,7 +175,9 @@ fn weight(inspection: Option<&Inspection>, s: &ConvertSettings) -> u64 {
     let frames = if info.animated { info.frames as u64 * info.width as u64 * info.height as u64 * 4 * 2 } else { 0 };
     // Upscaling: the result is factor² larger, and the encoder works on that.
     let scale = s.upscale.as_ref().map_or(1, |u| u64::from(u.factor()).pow(2));
-    decoded * factor * scale + frames + i.file_size
+    // More versions: the retouched photo is kept while each is made from a copy.
+    let kept = if s.variants.is_empty() { 0 } else { decoded * 4 };
+    decoded * factor * scale + kept + frames + i.file_size
 }
 
 /// Queue `paths` for conversion and return at once. Progress arrives as `batch://item` events and

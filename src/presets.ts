@@ -23,6 +23,7 @@ const BASE: ConvertSettings = {
   upscale: null,
   maxEdge: null,
   frame: null,
+  variants: [],
 };
 
 /** The first of `ids` this build can write (the last is the fallback). */

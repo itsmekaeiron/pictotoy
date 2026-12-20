@@ -58,6 +58,61 @@ pub struct ConvertSettings {
     /// photo as it is.
     #[serde(default)]
     pub frame: Option<FrameSettings>,
+    /// More files saved from each photo besides the main one: other formats, sizes or shapes.
+    #[serde(default)]
+    pub variants: Vec<Variant>,
+}
+
+/// One more file saved from the same photo, with the same edits: another format, size or shape.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Variant {
+    /// Added to the file name: `{name}-{suffix}`.
+    pub suffix: String,
+    pub format: FormatId,
+    #[serde(default)]
+    pub lossless: bool,
+    /// 1–100; `None` is the format's default.
+    #[serde(default)]
+    pub quality: Option<u8>,
+    /// The long edge at most; `None` keeps the full size.
+    #[serde(default)]
+    pub max_edge: Option<u32>,
+    /// Another shape: the photo is cropped (or filled, with `fill`) to it, placed as the main
+    /// framing places crops. `None` keeps the main framing.
+    #[serde(default)]
+    pub aspect: Option<[u32; 2]>,
+    #[serde(default)]
+    pub fill: Option<frame::Fill>,
+}
+
+impl Variant {
+    /// The settings that save this version of a photo converted with `s`.
+    pub fn settings(&self, s: &ConvertSettings) -> ConvertSettings {
+        let frame = match self.aspect {
+            Some(aspect) => {
+                let base = s.frame.unwrap_or_default();
+                Some(FrameSettings { aspect: Some(aspect), crop: None, fill: self.fill, ..base })
+            }
+            None => s.frame,
+        };
+        ConvertSettings {
+            format: self.format,
+            lossless: self.lossless,
+            quality: self.quality.unwrap_or(registry::spec(self.format).default_quality).clamp(1, 100),
+            max_edge: self.max_edge,
+            frame,
+            variants: Vec::new(),
+            ..s.clone()
+        }
+    }
+
+    /// The file name template: the main one with the suffix.
+    fn template(&self, o: &OutputSettings) -> OutputSettings {
+        let suffix = self.suffix.trim();
+        let suffix = if suffix.is_empty() { registry::spec(self.format).extensions[0] } else { suffix };
+        OutputSettings { template: format!("{}-{suffix}", o.template), ..o.clone() }
+    }
 }
 
 /// One photo's own look and retouch, in place of the batch's.
@@ -965,6 +1020,21 @@ pub struct ConvertReport {
     pub warnings: Vec<Warning>,
     pub verify: Option<VerifyReport>,
     pub elapsed_ms: u64,
+    /// The other versions saved, in the order asked.
+    pub variants: Vec<VariantReport>,
+}
+
+/// One more version of a photo: where it went, or why it wasn't saved.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantReport {
+    pub suffix: String,
+    pub format: FormatId,
+    /// `None` if skipped (the name was taken, or the format can't hold this photo).
+    pub output: Option<PathBuf>,
+    pub bytes_out: u64,
+    pub warnings: Vec<Warning>,
+    pub verify: Option<VerifyReport>,
 }
 
 pub fn verify(encoded: &Encoded, src: &Decoded, format: FormatId) -> Result<VerifyReport> {
@@ -1238,72 +1308,146 @@ pub fn convert_in(source: &Path, s: &ConvertSettings, o: &OutputSettings, cx: &C
         return Err(Error::encode(s.format, &block.message));
     }
 
-    // Name the output for the size it will have, before spending time on upscaling.
+    // Each file's name, for the size it will have, taken before any time is spent.
+    let main = output_path(source, &sized(&decoded.info, s), s, o, cx.claimed)?;
+    let mut versions = Vec::new();
+    for v in &s.variants {
+        let mut vs = v.settings(s);
+        // A smaller version isn't upscaled only to be shrunk again.
+        if let (Some(max), Some(_)) = (vs.max_edge, vs.upscale.as_ref()) {
+            let plain = sized(&decoded.info, &ConvertSettings { upscale: None, max_edge: None, ..vs.clone() });
+            if max <= plain.width.max(plain.height) {
+                vs.upscale = None;
+            }
+        }
+        let vw = plan(&inspection, &vs);
+        let target = if vw.iter().any(|w| w.severity == Severity::Block) {
+            None
+        } else {
+            output_path(source, &sized(&decoded.info, &vs), &vs, &v.template(o), cx.claimed)?
+        };
+        versions.push((v, vs, vw, target));
+    }
+    let report = |output: Option<PathBuf>, bytes_out: usize, verify: Option<VerifyReport>, variants: Vec<VariantReport>| ConvertReport {
+        source: source.to_path_buf(),
+        output,
+        bytes_in: bytes.len() as u64,
+        bytes_out: bytes_out as u64,
+        warnings: warnings.clone(),
+        verify,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        variants,
+    };
+    let version_report = |v: &Variant, vw: Vec<Warning>| VariantReport {
+        suffix: v.suffix.clone(),
+        format: v.format,
+        output: None,
+        bytes_out: 0,
+        warnings: vw,
+        verify: None,
+    };
+    let release = |t: &Target| {
+        cx.claimed.lock().unwrap_or_else(|e| e.into_inner()).remove(&t.path);
+    };
+    if main.is_none() && versions.iter().all(|(.., t)| t.is_none()) {
+        let variants = versions.into_iter().map(|(v, _, vw, _)| version_report(v, vw)).collect();
+        return Ok(report(None, 0, None, variants));
+    }
+
+    // Retouched once; then each file is framed, graded, sized and saved from that.
+    let retouched = retouched(decoded, s, subjects, &|| (cx.checkpoint)(Stage::Retouching, 0.0)).inspect_err(|_| {
+        main.iter().for_each(release);
+        versions.iter().filter_map(|(.., t)| t.as_ref()).for_each(release);
+    })?;
+    let todo = usize::from(main.is_some()) + versions.iter().filter(|(.., t)| t.is_some()).count();
+    let mut shared = Some(retouched);
+    let mut done = 0;
+    let mut next = || {
+        done += 1;
+        if done == todo { shared.take().expect("one per file") } else { shared.clone().expect("one per file") }
+    };
+
+    let (output, bytes_out, verify) = match &main {
+        Some(target) => match save(next(), s, target, cx, source) {
+            Ok((len, verify)) => (Some(target.path.clone()), len, verify),
+            Err(e) => {
+                release(target);
+                versions.iter().filter_map(|(.., t)| t.as_ref()).for_each(release);
+                return Err(e);
+            }
+        },
+        None => (None, 0, None),
+    };
+    let mut variants = Vec::new();
+    let mut versions = versions.into_iter();
+    while let Some((v, vs, mut vw, target)) = versions.next() {
+        let Some(target) = target else {
+            variants.push(version_report(v, vw));
+            continue;
+        };
+        match save(next(), &vs, &target, cx, source) {
+            Ok((len, verify)) => variants.push(VariantReport { output: Some(target.path), bytes_out: len as u64, verify, ..version_report(v, vw) }),
+            Err(Error::Cancelled) => {
+                release(&target);
+                versions.filter_map(|(.., t)| t).for_each(|t| release(&t));
+                return Err(Error::Cancelled);
+            }
+            Err(e) => {
+                release(&target);
+                vw.push(warn("variantFailed", Severity::Warn, format!("The {} version wasn't saved: {e}", v.suffix), None));
+                variants.push(version_report(v, vw));
+            }
+        }
+    }
+    Ok(report(output, bytes_out, verify, variants))
+}
+
+/// The size a photo will be saved at with `s` (framed, upscaled, limited).
+fn sized(info: &SourceInfo, s: &ConvertSettings) -> SourceInfo {
     let keeps_animation = registry::spec(s.format).animation;
-    let mut sized = decoded.info.clone();
-    if let Some(f) = active_frame(s, &decoded.info, keeps_animation) {
+    let mut sized = info.clone();
+    if let Some(f) = active_frame(s, info, keeps_animation) {
         (sized.width, sized.height) = frame::resolve(&f, sized.width, sized.height, &[]).out;
     }
-    if let Some(u) = s.upscale.as_ref().filter(|_| !(keeps_animation && decoded.info.animated)) {
+    if let Some(u) = s.upscale.as_ref().filter(|_| !(keeps_animation && info.animated)) {
         sized.width *= u.factor();
         sized.height *= u.factor();
     }
-    if let Some(max) = s.max_edge.filter(|_| !(keeps_animation && decoded.info.animated)) {
+    if let Some(max) = s.max_edge.filter(|_| !(keeps_animation && info.animated)) {
         (sized.width, sized.height) = upscale::fit_size(sized.width, sized.height, max);
     }
-    let Some(target) = output_path(source, &sized, s, o, cx.claimed)? else {
-        return Ok(ConvertReport {
-            source: source.to_path_buf(),
-            output: None,
-            bytes_in: bytes.len() as u64,
-            bytes_out: 0,
-            warnings,
-            verify: None,
-            elapsed_ms: started.elapsed().as_millis() as u64,
-        });
-    };
-    let finish = || -> Result<(Vec<u8>, Option<VerifyReport>)> {
-        let decoded = retouched(decoded, s, subjects, &|| (cx.checkpoint)(Stage::Retouching, 0.0))?;
-        // Everyone found counts for framing, retouched or not.
-        let decoded = framed(decoded, s, &|| faces::detect_file(source))?;
-        let decoded = match s.look.filter(|l| l.strength > 0) {
-            Some(look) => {
-                (cx.checkpoint)(Stage::Grading, 0.0)?;
-                looks::apply(decoded, &look)?
-            }
-            None => decoded,
-        };
-        let decoded = if s.upscale.is_some() || s.max_edge.is_some() {
-            (cx.checkpoint)(Stage::Upscaling, 0.0)?;
-            let progress = |f: f32| (cx.checkpoint)(Stage::Upscaling, f);
-            upscale::apply_all(decoded, s.upscale.as_ref(), s.max_edge, keeps_animation, &progress)?
-        } else {
-            decoded
-        };
-        (cx.checkpoint)(Stage::Encoding, 0.0)?;
-        let encoded = encode(&decoded, s)?;
-        let verify = if s.verify {
-            (cx.checkpoint)(Stage::Verifying, 0.0)?;
-            Some(verify(&encoded, &decoded, s.format)?)
-        } else {
-            None
-        };
-        (cx.checkpoint)(Stage::Writing, 0.0)?;
-        write_atomic(&target, &encoded.bytes)?;
-        Ok((encoded.bytes, verify))
-    };
-    let (encoded, verify) = finish().inspect_err(|_| {
-        // Free the name for a retry; nothing was written under it.
-        cx.claimed.lock().unwrap_or_else(|e| e.into_inner()).remove(&target.path);
-    })?;
+    sized
+}
 
-    Ok(ConvertReport {
-        source: source.to_path_buf(),
-        output: Some(target.path),
-        bytes_in: bytes.len() as u64,
-        bytes_out: encoded.len() as u64,
-        warnings,
-        verify,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-    })
+/// A retouched photo framed, graded, sized, encoded, checked and written to `target` as `s`
+/// asks. Returns the bytes written and the check.
+fn save(decoded: Decoded, s: &ConvertSettings, target: &Target, cx: &Context, source: &Path) -> Result<(usize, Option<VerifyReport>)> {
+    let keeps_animation = registry::spec(s.format).animation;
+    // Everyone found counts for framing, retouched or not.
+    let decoded = framed(decoded, s, &|| faces::detect_file(source))?;
+    let decoded = match s.look.filter(|l| l.strength > 0) {
+        Some(look) => {
+            (cx.checkpoint)(Stage::Grading, 0.0)?;
+            looks::apply(decoded, &look)?
+        }
+        None => decoded,
+    };
+    let decoded = if s.upscale.is_some() || s.max_edge.is_some() {
+        (cx.checkpoint)(Stage::Upscaling, 0.0)?;
+        let progress = |f: f32| (cx.checkpoint)(Stage::Upscaling, f);
+        upscale::apply_all(decoded, s.upscale.as_ref(), s.max_edge, keeps_animation, &progress)?
+    } else {
+        decoded
+    };
+    (cx.checkpoint)(Stage::Encoding, 0.0)?;
+    let encoded = encode(&decoded, s)?;
+    let verify = if s.verify {
+        (cx.checkpoint)(Stage::Verifying, 0.0)?;
+        Some(verify(&encoded, &decoded, s.format)?)
+    } else {
+        None
+    };
+    (cx.checkpoint)(Stage::Writing, 0.0)?;
+    write_atomic(target, &encoded.bytes)?;
+    Ok((encoded.bytes.len(), verify))
 }

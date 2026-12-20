@@ -135,6 +135,7 @@ fn settings(format: FormatId, lossless: bool) -> ConvertSettings {
         retouch: None,
         look: None,
         frame: None,
+        variants: Vec::new(),
     }
 }
 
@@ -1491,4 +1492,57 @@ fn the_sample_photo_is_the_credited_landscape_with_no_people() {
     assert!(notices.contains("CC0-1.0"));
     let conf = std::fs::read_to_string(dir.join("tauri.conf.json")).unwrap();
     assert!(conf.contains("\"samples/lake-khovsgol.jpg\""), "bundled with the app");
+}
+
+/// One photo, several files: each version with its own format, size and shape, the same edits,
+/// and names that say which is which.
+#[test]
+fn variants_save_more_versions_of_each_photo() {
+    use crate::frame::Fill;
+    use pipeline::{Conflict, OutputSettings, Variant};
+    let dir = tempfile::tempdir().unwrap();
+    let src_path = dir.path().join("lake.png");
+    let img = image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([(x / 5) as u8, (y / 4) as u8, 120]));
+    img.save(&src_path).unwrap();
+    let variant = |suffix: &str, format, max_edge, aspect, fill| Variant { suffix: suffix.into(), format, lossless: false, quality: None, max_edge, aspect, fill };
+    let s = ConvertSettings {
+        variants: vec![
+            variant("small", FormatId::Webp, Some(400), None, None),
+            variant("square", FormatId::Jpeg, Some(500), Some([1, 1]), None),
+            variant("story", FormatId::Png, None, Some([9, 16]), Some(Fill::Color { color: [0, 0, 0] })),
+        ],
+        ..settings(FormatId::Png, true)
+    };
+    let o = OutputSettings { dir: Some(dir.path().join("out")), template: "{name}".into(), conflict: Conflict::Rename };
+    std::fs::create_dir_all(o.dir.as_ref().unwrap()).unwrap();
+    let r = pipeline::convert(&src_path, &s, &o).unwrap();
+    let out = |name: &str| dir.path().join("out").join(name);
+    assert_eq!(r.output.as_deref(), Some(out("lake.png").as_path()));
+    assert_eq!(r.variants.len(), 3);
+    let size = |p: &std::path::Path| image::image_dimensions(p).unwrap();
+    assert_eq!(size(&out("lake.png")), (1200, 800), "the main file is as it was");
+    assert_eq!(r.variants[0].output.as_deref(), Some(out("lake-small.webp").as_path()));
+    assert_eq!(size(&out("lake-small.webp")), (400, 267));
+    assert_eq!(size(&out("lake-square.jpg")), (500, 500));
+    // Filled, not cropped: 9:16 around the whole 1200 × 800, black above and below.
+    let story = image::open(out("lake-story.png")).unwrap().to_rgb8();
+    assert_eq!(story.dimensions(), (1200, 2133));
+    assert_eq!(story.get_pixel(0, 0).0, [0, 0, 0]);
+    assert_eq!(story.get_pixel(600, 1066).0, img.get_pixel(600, 1066 - 666).0);
+    for v in &r.variants {
+        assert!(v.bytes_out > 0 && v.verify.is_some(), "{v:?}");
+    }
+
+    // Again, skipping names that are taken: nothing new for the main file or the versions.
+    let skip = OutputSettings { conflict: Conflict::Skip, ..o.clone() };
+    let again = pipeline::convert(&src_path, &s, &skip).unwrap();
+    assert!(again.output.is_none() && again.variants.iter().all(|v| v.output.is_none()));
+    // With one version's file gone, just that one is made.
+    std::fs::remove_file(out("lake-square.jpg")).unwrap();
+    let one = pipeline::convert(&src_path, &s, &skip).unwrap();
+    assert!(one.output.is_none());
+    assert_eq!(one.variants.iter().filter_map(|v| v.output.as_deref()).collect::<Vec<_>>(), [out("lake-square.jpg").as_path()]);
+    // Renaming: every version gets its own new name.
+    let renamed = pipeline::convert(&src_path, &s, &o).unwrap();
+    assert_eq!(renamed.variants[1].output.as_deref(), Some(out("lake-square (1).jpg").as_path()));
 }

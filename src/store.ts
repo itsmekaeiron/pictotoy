@@ -421,7 +421,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
             case "done":
               next = {
                 ...next,
-                status: e.report.output ? "done" : "skipped",
+                status: e.report.output || e.report.variants?.some((v) => v.output) ? "done" : "skipped",
                 report: e.report,
                 progress: 1,
                 paused: false,
@@ -540,6 +540,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
           verify: true,
           upscale: null,
           maxEdge: null,
+          variants: [],
         } as ReturnType<typeof outputChoice>,
         remembered.settings,
       ),
@@ -605,8 +606,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
     },
 
     applySettings: (settings) => {
-      // Presets are about the file; the framing stays.
-      change("Preset", null, () => set((state) => ({ settings: { ...settings, frame: state.settings.frame } })));
+      // Presets are about the main file; the framing and the other versions stay (unless the
+      // preset has versions of its own).
+      change("Preset", null, () =>
+        set((state) => ({
+          settings: { ...settings, frame: state.settings.frame, variants: settings.variants?.length ? settings.variants : state.settings.variants },
+        })),
+      );
       void replan();
     },
 
@@ -1142,6 +1148,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => {
         verify: "Verify",
         upscale: "Upscale",
         maxEdge: "Size",
+        variants: "Versions",
       };
       const label = names[key] ?? "Settings";
       change(label, null, () => set((state) => ({ settings: { ...state.settings, ...patch } })), `setting:${label}`);

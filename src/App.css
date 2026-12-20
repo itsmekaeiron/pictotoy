@@ -2842,6 +2842,64 @@ kbd {
   gap: var(--space-1);
 }
 
+.versions-hint {
+  margin: 0 0 var(--space-2);
+}
+
+.version-card {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-small);
+  background: var(--surface-panel);
+}
+
+.version-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+.version-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--type-small);
+}
+
+.version-suffix {
+  width: 12ch;
+  min-width: 0;
+}
+
+.version-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.version-field-label {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.versions-add .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.versions-add .chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .fill-color {
   width: var(--size-control-sm);
   height: var(--size-control-sm);
