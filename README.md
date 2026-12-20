@@ -508,8 +508,12 @@ cd src-tauri && cargo test
 ### Installers
 
 ```sh
-npm run tauri build      # Windows: NSIS (.exe) and MSI in src-tauri/target/release/bundle/
+npm run release-build    # Windows: NSIS (.exe) and MSI in src-tauri/target/release/bundle/
 ```
+
+`release-build` runs `tauri build` (options after `--` are passed on) with your home, Cargo,
+rustup and checkout folders remapped, so the binaries don't carry your user name in their
+source paths. `npm run tauri build` works too, without the remapping.
 
 With `VCPKG_ROOT`, `PDFIUM_DIR` and `UPSCALER_DIR` set as above, the release build:
 
@@ -678,3 +682,7 @@ Pictotoy is free and always will be. If it saves you time, you can support its d
 
 Pictotoy is released under the [MIT License](LICENSE), Copyright (c) 2026 Kaei. Third-party
 components keep their own licenses, listed above and in THIRD_PARTY_NOTICES.txt.
+
+The MIT License covers the code. It doesn't cover the name "Pictotoy" or the Totoy logo, which
+belong to Kaei. You're welcome to fork, modify and share Pictotoy, but please give your
+version its own name and icon, so nobody mistakes it for the official app.

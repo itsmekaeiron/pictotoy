@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "licenses": "node scripts/licenses.mjs",
+    "release-build": "node scripts/release-build.mjs",
     "test": "vitest run"
   },
   "dependencies": {
