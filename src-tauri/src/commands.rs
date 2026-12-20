@@ -312,9 +312,10 @@ pub fn look_recipes() -> Vec<crate::looks::Recipe> {
 /// A look as a 3D table for the viewer's GPU preview (`looks::bake_lut`): little-endian f32
 /// RGB, `lut::LUT_SIZE`³ nodes.
 #[tauri::command]
-pub async fn look_lut(look: crate::looks::LookSettings, color: bool, space: DisplaySpace) -> Result<Response> {
+pub async fn look_lut(look: crate::looks::LookSettings, color: bool, space: DisplaySpace, draft: Option<bool>) -> Result<Response> {
+    let size = if draft == Some(true) { crate::lut::DRAFT_LUT_SIZE } else { crate::lut::LUT_SIZE };
     blocking(move || {
-        let lut = crate::looks::bake_lut(&look, space == DisplaySpace::DisplayP3, color, crate::lut::LUT_SIZE);
+        let lut = crate::looks::bake_lut(&look, space == DisplaySpace::DisplayP3, color, size);
         Ok(Response::new(lut.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()))
     })
     .await

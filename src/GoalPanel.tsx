@@ -3,7 +3,7 @@
 // Change"). Never a modal and never in the way of a drop.
 import { ChevronDown, Maximize2, Minimize2, Monitor, Printer, ShieldCheck, Upload, type LucideIcon } from "lucide-react";
 import { useInspectorTab } from "./inspector";
-import { GOALS, goalUnavailable, matchGoal, type Goal, type GoalId } from "./goals";
+import { describeOutput, GOALS, goalUnavailable, matchGoal, type Goal, type GoalId } from "./goals";
 import { useLayout } from "./layout";
 import { useWorkspaceStore } from "./store";
 import { Hint } from "./Titlebar";
@@ -79,6 +79,8 @@ export function GoalCards({ big = false, labelledBy }: { big?: boolean; labelled
 /** The top of the Convert tab: the goal (cards, or one line once picked) and "More options". */
 export function GoalSection() {
   const goal = useGoal();
+  const settings = useWorkspaceStore((s) => s.settings);
+  const formats = useWorkspaceStore((s) => s.formats);
   const goalPicked = useLayout((s) => s.goalPicked);
   const more = useLayout((s) => s.moreOptions);
   const setLayout = useLayout((s) => s.set);
@@ -106,7 +108,10 @@ export function GoalSection() {
       {goal ? (
         <p className="goal-summary">{goal.summary}</p>
       ) : (
-        <p className="goal-summary">These settings aren't one of the goals: they're set under More options.</p>
+        <p className="goal-summary">
+          Now: {describeOutput(settings, formats.find((f) => f.id === settings.format)?.name ?? settings.format.toUpperCase())}. Pick a goal, or change these under
+          More options.
+        </p>
       )}
       <button
         className="more-toggle"

@@ -371,7 +371,9 @@ export const ipc = {
   openLookView: (base: number, look: LookSettings, color: boolean, space: DisplaySpace) =>
     invoke<ViewInfo>("open_look_view", { base, look, color, space }),
   /** A look as a 3D table for the GPU preview: f32 RGB, 65³. */
-  lookLut: (look: LookSettings, color: boolean, space: DisplaySpace) => invoke<ArrayBuffer>("look_lut", { look, color, space }),
+  /** The look's table for the GPU preview; `draft` is the smaller one shown while a slider moves. */
+  lookLut: (look: LookSettings, color: boolean, space: DisplaySpace, draft = false) =>
+    invoke<ArrayBuffer>("look_lut", { look, color, space, draft }),
   /** The test colors for the GPU check, RGBA. */
   lutProbe: () => invoke<ArrayBuffer>("lut_probe"),
   /** ΔE2000 between the GPU's rendering of the probe and the CPU's. */

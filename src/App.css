@@ -322,7 +322,8 @@
   margin-top: var(--space-2);
 }
 
-.paste-submit {
+/* Two classes: .convert-button (later in this file) is full width. */
+.paste-actions .paste-submit {
   width: auto;
   padding: 0 var(--space-4);
 }
@@ -341,6 +342,7 @@
 .selection-count {
   flex: 1;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 @media (forced-colors: active) {
@@ -3065,6 +3067,7 @@ kbd {
 
 /* The empty state: the Totoy, the drop zone and the goals, big. */
 .canvas-welcome {
+  width: 100%;
   max-width: min(880px, 100%);
   max-height: 100%;
   overflow-y: auto;
@@ -3118,6 +3121,12 @@ kbd {
 
 .welcome-goals-heading .link-button {
   margin-left: auto;
+}
+
+.run-done {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .done-totoy {
@@ -3222,6 +3231,26 @@ kbd {
 
   .shortcuts-body {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Short windows (1366×768 and below): a smaller Totoy so the goals fit without scrolling. */
+@media (max-height: 820px) {
+  .totoy-hero svg {
+    width: 56px;
+    height: 56px;
+  }
+
+  .canvas-welcome h2 {
+    margin-top: var(--space-2);
+  }
+
+  .welcome-goals {
+    margin-top: var(--space-4);
+  }
+
+  .goal-cards.is-big .goal-card {
+    padding: var(--space-2) var(--space-3);
   }
 }
 

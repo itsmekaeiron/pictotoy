@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyGoal, GOALS, goalUnavailable, matchGoal } from "./goals";
+import { applyGoal, describeOutput, GOALS, goalUnavailable, matchGoal } from "./goals";
 import type { ConvertSettings, FormatEntry } from "./ipc";
 
 const formats = ["png", "jpeg", "webp", "tiff", "jxl"].map((id) => ({ id, write: true })) as FormatEntry[];
@@ -49,6 +49,16 @@ describe("goal cards", () => {
     expect(goalUnavailable(goal("bigger"), formats, { available: false, reason: "No GPU found." })).toBe("No GPU found.");
     expect(goalUnavailable(goal("bigger"), formats, { available: true })).toBeNull();
     expect(goalUnavailable(goal("share"), formats, { available: false })).toBeNull();
+  });
+
+  it("describe settings of the user's own in words", () => {
+    expect(describeOutput(base, "PNG")).toBe("PNG, lossless · camera info kept, location removed");
+    expect(describeOutput({ ...base, lossless: false, quality: 80, maxEdge: 1080, keepMetadata: false }, "WebP")).toBe(
+      "WebP, quality 80 · long edge up to 1080 px · camera info and location removed",
+    );
+    expect(describeOutput({ ...base, upscale: { factor: 4, model: "photo", denoise: 100 }, stripGps: false }, "PNG")).toBe(
+      "PNG, lossless · 4× larger with AI · camera info and location kept",
+    );
   });
 
   it("name the Convert button after the goal", () => {

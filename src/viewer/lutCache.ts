@@ -26,14 +26,15 @@ export function cachedLut(key: string): GpuLut | null {
   return lut;
 }
 
-export function loadLut(look: LookSettings, color: boolean): Promise<GpuLut> {
-  const key = lutKey(look, color);
+/** Rendering errors of the draft table are within the same ΔE2000 limit (see lut.rs). */
+export function loadLut(look: LookSettings, color: boolean, draft = false): Promise<GpuLut> {
+  const key = draft ? `${lutKey(look, color)}|draft` : lutKey(look, color);
   const hit = cachedLut(key);
   if (hit) return Promise.resolve(hit);
   const pending = inflight.get(key);
   if (pending) return pending;
   const request = ipc
-    .lookLut(look, color, displaySpace)
+    .lookLut(look, color, displaySpace, draft)
     .then((buffer) => {
       const data = new Float32Array(buffer);
       const size = Math.round(Math.cbrt(data.length / 3));

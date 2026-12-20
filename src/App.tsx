@@ -69,6 +69,7 @@ import { entryTitle } from "./history";
 import { chosenSubjects, editsInView, hasOwn, hasPhotoEdits, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, TotoyMark, detectPlatform } from "./Titlebar";
 import { PasteDialog } from "./PasteDialog";
+import { isTyping } from "./keys";
 import { ShortcutsDialog, useShortcuts } from "./ShortcutsDialog";
 import { GoalCards, GoalSection, showMoreOptions, useGoal } from "./GoalPanel";
 import { useLayout } from "./layout";
@@ -109,14 +110,6 @@ async function pickFolder() {
 }
 
 /** True when a key press belongs to a text field, menu or dialog rather than to the app. */
-function isTyping(event: KeyboardEvent) {
-  const target = event.target as HTMLElement;
-  return (
-    ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName) ||
-    target.isContentEditable ||
-    !!target.closest?.('[role="menu"], [role="dialog"], [role="listbox"]')
-  );
-}
 
 async function chooseOutputFolder() {
   const dir = await open({ directory: true, multiple: false });
@@ -889,6 +882,8 @@ let retouchTicket = 0;
 
 /** How long a photo shows before its neighbors are decoded in the background. */
 const PREFETCH_DELAY_MS = 250;
+/** How long a look stays the same before its full table replaces the draft. */
+const FULL_LUT_DELAY_MS = 150;
 
 function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFiles: () => void }) {
   const item = useWorkspaceStore((s) => s.items.find((i) => i.id === s.selectedId) ?? null);
@@ -1017,18 +1012,33 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
       return;
     }
     let cancelled = false;
-    // The last table stays on screen until this one arrives; a stale one is dropped.
-    loadLut(look, color).then(
-      (loaded) => {
-        if (cancelled) return;
-        setLut(loaded);
+    let full = false;
+    // The last table stays on screen until this one arrives; a stale one is dropped. A small
+    // draft table comes first (a slider drag asks for a new table every step); the full one
+    // follows once the look has stayed the same for a moment.
+    loadLut(look, color, true).then(
+      (draft) => {
+        if (cancelled || full) return;
+        setLut(draft);
         setLutFailed(null);
-        void checkGpu(look, color, loaded);
       },
-      () => !cancelled && setLutFailed(wantedLut),
+      () => {},
     );
+    const timer = setTimeout(() => {
+      loadLut(look, color).then(
+        (loaded) => {
+          if (cancelled) return;
+          full = true;
+          setLut(loaded);
+          setLutFailed(null);
+          void checkGpu(look, color, loaded);
+        },
+        () => !cancelled && setLutFailed(wantedLut),
+      );
+    }, FULL_LUT_DELAY_MS);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
     // wantedLut stands in for look and color (strength isn't in the table).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1958,8 +1968,8 @@ function RunFooter({ formatName }: { formatName: string }) {
         >
           {summary.length > 0 && (
             <div className="run-row">
-              {finished && count("failed") === 0 && <DoneMoment key={finished.at} at={finished.at} ms={finished.ms} />}
-              <span className="run-label" role="status">
+              <span className="run-label run-done" role="status">
+                {finished && count("failed") === 0 && <DoneMoment key={finished.at} at={finished.at} ms={finished.ms} />}
                 {summary.join(" · ")}
               </span>
               {retryable.length > 0 && (

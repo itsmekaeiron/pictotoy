@@ -109,6 +109,17 @@ export function matchGoal(settings: ConvertSettings, formats: FormatEntry[]): Go
   );
 }
 
+/** The output settings in a few words, for settings that aren't one of the goals. */
+export function describeOutput(s: ConvertSettings, formatName: string): string {
+  const parts = [
+    s.lossless ? `${formatName}, lossless` : `${formatName}, quality ${s.quality}`,
+    s.upscale ? `${s.upscale.factor}× larger${s.upscale.model === "lanczos" ? "" : " with AI"}` : null,
+    s.maxEdge ? `long edge up to ${s.maxEdge} px` : null,
+    !s.keepMetadata ? "camera info and location removed" : s.stripGps ? "camera info kept, location removed" : "camera info and location kept",
+  ];
+  return parts.filter(Boolean).join(" · ");
+}
+
 /** Why a goal can't be picked here, or null. */
 export function goalUnavailable(goal: Goal, formats: FormatEntry[], upscaler: { available: boolean; reason?: string | null } | null): string | null {
   if (formats.length > 0 && !goalFormat(goal, formats)) return "This build can't write that format.";

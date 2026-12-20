@@ -7,6 +7,10 @@ use crate::looks::{LookSettings, TilePixel, P3_TO_709};
 /// Nodes per axis of the table the viewer uses.
 pub const LUT_SIZE: usize = 65;
 
+/// Nodes per axis of the table shown while a slider moves (a quarter of the data, baked in a
+/// quarter of the time); it passes the same ΔE2000 limit, and the full table follows.
+pub const DRAFT_LUT_SIZE: usize = 41;
+
 /// The table at a display color in [0, 1]: tetrahedral interpolation, exactly as the shader
 /// does it (`src/viewer/gpuLook.ts`).
 pub fn sample(lut: &[f32], n: usize, rgb: [f32; 3]) -> [f32; 3] {
@@ -229,11 +233,18 @@ mod tests {
         eprintln!("{LUT_SIZE}³: worst ΔE2000 p99 {:.3}: {}", worst.0, worst.1);
     }
 
+    /// The table shown while a slider moves must pass the same limit.
+    #[test]
+    fn the_draft_preview_matches_the_cpu_within_delta_e_1() {
+        let worst = worst_p99(DRAFT_LUT_SIZE, 1.0);
+        eprintln!("{DRAFT_LUT_SIZE}³: worst ΔE2000 p99 {:.3}: {}", worst.0, worst.1);
+    }
+
     /// How long a table takes to bake (`--ignored`; 65³ took ~9 ms on the development PC).
     #[test]
     #[ignore]
     fn bake_time() {
-        for size in [33, LUT_SIZE] {
+        for size in [DRAFT_LUT_SIZE, LUT_SIZE] {
             let look = LookSettings { id: LookId::Sakura, strength: 100, recipe: None };
             let _ = bake_lut(&look, false, true, size);
             let t = std::time::Instant::now();

@@ -45,6 +45,7 @@ function groups(mod: string): { title: string; rows: Row[] }[] {
         [[`${mod}0`], "Fit to window"],
         [[`${mod}1`], "Actual pixels"],
         [[`${mod}+`, `${mod}−`], "Zoom in or out"],
+        [[`${mod}B`], "Hide or show the photo list"],
       ],
     },
     {
