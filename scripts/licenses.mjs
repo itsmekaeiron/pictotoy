@@ -183,6 +183,17 @@ components.push({
   texts: [read(join(tauriDir, "models", "YUNET_LICENSE.txt"))],
 });
 
+// ---- The sample photo offered on the welcome screen.
+components.push({
+  name: "Sample photo: Lake Khövsgöl, Mongolia, by Bernard Gagnon",
+  version: "2023-06-27",
+  license: "CC0-1.0",
+  kind: "Photo",
+  url: "https://commons.wikimedia.org/wiki/File:Lake_Kh%C3%B6vsg%C3%B6l,_Mongolia.jpg",
+  note: "Resized for Pictotoy; no other changes.",
+  texts: [read(join(vendor, "lake-khovsgol.txt"))],
+});
+
 // ---- The AI upscaler (a separate program) and its models.
 components.push(
   {

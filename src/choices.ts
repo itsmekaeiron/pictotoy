@@ -25,6 +25,8 @@ export type Choices = {
   layout?: Partial<Layout>;
   /** The edit kinds last pasted. */
   pasteKinds?: string[];
+  /** The tip over the sample photo was closed. */
+  sampleTipSeen?: boolean;
 };
 
 export const INSPECTOR_WIDTH = { min: 264, max: 480, initial: 296 } as const;

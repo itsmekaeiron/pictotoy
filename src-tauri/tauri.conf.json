@@ -41,7 +41,8 @@
     ],
     "resources": {
       "licenses/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
-      "../LICENSE": "LICENSE.txt"
+      "../LICENSE": "LICENSE.txt",
+      "samples/lake-khovsgol.jpg": "samples/lake-khovsgol.jpg"
     }
   }
 }

@@ -360,6 +360,10 @@ export const ipc = {
     invoke<ResultView>("open_result_view", { path, settings, subjects: subjects ?? null, space }),
   /** The faces in a file, largest first. */
   detectFaces: (path: string) => invoke<Subject[]>("detect_faces", { path }),
+  /** The sample photo, copied where its results can be saved; its path. */
+  samplePhoto: () => invoke<string>("sample_photo"),
+  /** Starts dragging files out of the window, with `image` (PNG bytes) under the pointer. */
+  dragOut: (paths: string[], image: number[] | null) => invoke<void>("drag_out", { paths, image }),
   /** The centre of what stands out in a photo without faces (source pixels); null if nothing does. */
   findFocus: (path: string) => invoke<[number, number] | null>("find_focus", { path }),
   /** A preview of retouching on an open view; `full` works at full resolution (slower). */

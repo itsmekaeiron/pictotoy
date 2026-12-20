@@ -54,6 +54,8 @@ pub fn run() {
             commands::check_gpu_look,
             commands::load_session,
             commands::find_focus,
+            commands::sample_photo,
+            commands::drag_out,
             commands::paths_exist,
             commands::save_session,
             commands::clear_session,

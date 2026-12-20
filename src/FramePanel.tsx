@@ -1,6 +1,6 @@
 // The Frame tab: turn, mirror, straighten and crop, with the crop drawn on the photo.
 import { ArrowLeftRight, Check, FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw, X } from "lucide-react";
-import { motion, useMotionValue, useTransform } from "motion/react";
+import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "motion/react";
 import { useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { Toggle } from "./controls";
@@ -27,6 +27,7 @@ import {
   type Rect,
 } from "./frame";
 import { useInspectorTab } from "./inspector";
+import { springs } from "./motion";
 import type { Warning } from "./ipc";
 import { Control } from "./LookStudio";
 import type { ViewerGeometry } from "./Retouch";
@@ -432,14 +433,32 @@ export function CropOverlay({
   const straightening = useFrameUi((s) => s.straightening);
   const drag = useRef<{ id: number; handle: Handle; px: number; py: number; start: Rect } | null>(null);
 
-  // Follow the settings, except mid-drag.
+  // Follow the settings, except mid-drag. A new shape or an automatic placement glides there;
+  // a turn or straightening (the photo itself moves) jumps.
+  const reduced = useReducedMotion();
+  const was = useRef<{ turned: [number, number]; angle: number } | null>(null);
   useEffect(() => {
     if (drag.current) return;
-    rx.set(placement.rect[0]);
-    ry.set(placement.rect[1]);
-    rw.set(placement.rect[2]);
-    rh.set(placement.rect[3]);
-  }, [placement, rx, ry, rw, rh]);
+    const prev = was.current;
+    was.current = { turned: placement.turned, angle: placement.angle };
+    const glide =
+      !reduced &&
+      !useFrameUi.getState().straightening &&
+      prev !== null &&
+      prev.turned[0] === placement.turned[0] &&
+      prev.turned[1] === placement.turned[1] &&
+      prev.angle === placement.angle;
+    const values = [rx, ry, rw, rh];
+    if (!glide) {
+      values.forEach((v, i) => {
+        v.stop();
+        v.set(placement.rect[i]);
+      });
+      return;
+    }
+    const runs = values.map((v, i) => animate(v, placement.rect[i], springs.smooth));
+    return () => runs.forEach((r) => r.stop());
+  }, [placement, rx, ry, rw, rh, reduced]);
 
   const left = useTransform(() => geo.x.get() + rx.get() * geo.scale.get());
   const top = useTransform(() => geo.y.get() + ry.get() * geo.scale.get());
@@ -452,6 +471,7 @@ export function CropOverlay({
     if (e.button !== 0) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
+    for (const v of [rx, ry, rw, rh]) v.stop();
     drag.current = { id: e.pointerId, handle, px: e.clientX, py: e.clientY, start: [rx.get(), ry.get(), rw.get(), rh.get()] };
     useFrameUi.setState({ dragging: true });
   };

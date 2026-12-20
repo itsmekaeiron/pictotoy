@@ -69,6 +69,8 @@ import { entryTitle } from "./history";
 import { chosenSubjects, editsInView, hasOwn, hasPhotoEdits, settingsFor, isActive, isPending, isRunnable, pageOf, runKey, useWorkspaceStore, type QueueItem } from "./store";
 import { Hint, Titlebar, TotoyMark, detectPlatform } from "./Titlebar";
 import { PasteDialog } from "./PasteDialog";
+import { DragOutChip, draggingOut } from "./DragOut";
+import { SampleButton, SampleTip } from "./Sample";
 import { isTyping } from "./keys";
 import { ShortcutsDialog, useShortcuts } from "./ShortcutsDialog";
 import { GoalCards, GoalSection, showMoreOptions, useGoal } from "./GoalPanel";
@@ -130,6 +132,8 @@ function App() {
   useEffect(() => {
     if (!inDesktopApp) return;
     const unlisten = getCurrentWebview().onDragDropEvent((event) => {
+      // Our own files on their way out aren't being added.
+      if (draggingOut()) return;
       const { type } = event.payload;
       if (type === "enter" || type === "over") setIsDragOver(true);
       else if (type === "leave") setIsDragOver(false);
@@ -619,6 +623,7 @@ const QueueRow = memo(function QueueRow({ item, index, onDragStart, still = fals
         </ContextMenu.Portal>
       </ContextMenu.Root>
       <div className="queue-actions">
+        <DragOutChip item={item} />
         {canRetry && (
           <button
             className="icon-button"
@@ -1323,6 +1328,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
                 </motion.div>
               )}
             </AnimatePresence>
+            <SampleTip />
           </Viewer>
         ) : (
           <div className="canvas-empty canvas-welcome">
@@ -1348,6 +1354,7 @@ function Canvas({ isDragOver, onBrowseFiles }: { isDragOver: boolean; onBrowseFi
                 Paste ({MOD}V)
               </button>
             </div>
+            <SampleButton />
             <section className="welcome-goals" aria-labelledby="welcome-goals-heading">
               <div className="welcome-goals-heading">
                 <h3 id="welcome-goals-heading">What are you making?</h3>

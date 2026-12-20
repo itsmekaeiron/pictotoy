@@ -368,6 +368,62 @@ pub async fn paste_clipboard(app: AppHandle) -> Result<Vec<PathBuf>> {
     blocking(move || crate::clipboard::paste(&folder)).await
 }
 
+/// The sample photo (Lake Khövsgöl by Bernard Gagnon, CC0), copied to Pictures/Pictotoy/Sample
+/// so what's made from it is saved where it can be found. Returns the copy.
+#[tauri::command]
+pub async fn sample_photo(app: AppHandle) -> Result<PathBuf> {
+    use tauri::{Manager, path::BaseDirectory};
+    let src = app
+        .path()
+        .resolve("samples/lake-khovsgol.jpg", BaseDirectory::Resource)
+        .map_err(|e| Error::Internal(format!("the sample photo is missing: {e}")))?;
+    let folder = app
+        .path()
+        .picture_dir()
+        .or_else(|_| app.path().app_cache_dir())
+        .map_err(|e| Error::Internal(format!("no folder for the sample photo: {e}")))?
+        .join("Pictotoy")
+        .join("Sample");
+    blocking(move || {
+        let dest = folder.join("Lake Khovsgol.jpg");
+        let same = |a: &Path, b: &Path| std::fs::read(a).ok().zip(std::fs::read(b).ok()).is_some_and(|(x, y)| x == y);
+        if !same(&src, &dest) {
+            std::fs::create_dir_all(&folder).map_err(|source| Error::Write { path: folder.clone(), source })?;
+            let partial = dest.with_extension("jpg.partial");
+            std::fs::copy(&src, &partial).map_err(|source| Error::Write { path: partial.clone(), source })?;
+            std::fs::rename(&partial, &dest).map_err(|source| Error::Write { path: dest.clone(), source })?;
+        }
+        Ok(dest)
+    })
+    .await
+}
+
+/// Starts dragging these files out of the window (to a folder, a chat, another app), with
+/// `image` (PNG or JPEG bytes) under the pointer. Returns once the drag has begun.
+#[tauri::command]
+pub fn drag_out(window: tauri::Window, paths: Vec<PathBuf>, image: Option<Vec<u8>>) -> Result<()> {
+    let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+    if paths.is_empty() {
+        return Err(Error::Internal("the converted files aren't there any more".into()));
+    }
+    let w = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let image = drag::Image::Raw(image.unwrap_or_default());
+            // The window ignores drops until this says the drag is over (dropping on itself
+            // would add the file to the queue).
+            let ended = w.clone();
+            let done = move |_, _| {
+                let _ = ended.emit("drag-out-ended", ());
+            };
+            if let Err(e) = drag::start_drag(&w, drag::DragItem::Files(paths), image, done, drag::Options::default()) {
+                eprintln!("drag out: {e}");
+                let _ = w.emit("drag-out-ended", ());
+            }
+        })
+        .map_err(|e| Error::Internal(e.to_string()))
+}
+
 fn session_dir(app: &AppHandle) -> Result<PathBuf> {
     use tauri::Manager;
     app.path().app_data_dir().map_err(|e| Error::Internal(format!("no app data folder: {e}")))

@@ -1476,3 +1476,19 @@ fn perf_probe() {
     }
     println!("graded tile (avg) {:>7.2} ms", t.elapsed().as_secs_f64() * 1e3 / 8.0);
 }
+
+/// The sample photo on the welcome screen: what the notices say it is, and no one in it.
+#[test]
+fn the_sample_photo_is_the_credited_landscape_with_no_people() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bytes = std::fs::read(dir.join("samples/lake-khovsgol.jpg")).unwrap();
+    let sample = codecs::decode(&bytes).unwrap();
+    assert_eq!((sample.info.width, sample.info.height), (2400, 1470));
+    assert!(bytes.len() < 1_200_000, "kept small for the installer");
+    assert!(crate::faces::detect(&sample.image).unwrap().is_empty(), "no people in the sample");
+    let notices = std::fs::read_to_string(dir.join("licenses/THIRD_PARTY_NOTICES.txt")).unwrap();
+    assert!(notices.contains("Lake Khövsgöl, Mongolia, by Bernard Gagnon"));
+    assert!(notices.contains("CC0-1.0"));
+    let conf = std::fs::read_to_string(dir.join("tauri.conf.json")).unwrap();
+    assert!(conf.contains("\"samples/lake-khovsgol.jpg\""), "bundled with the app");
+}
